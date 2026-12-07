@@ -91,7 +91,7 @@ def test_standalone_platofold_fusion_loads_on_its_own():
     sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
-        assert module.DEFAULT_PLATOFOLD_RECIPE == "platofold_4m"
+        assert module.DEFAULT_PLATOFOLD_RECIPE == "platofold_4m_ptx"
     finally:
         sys.modules.pop(spec.name, None)
 
@@ -337,7 +337,7 @@ def test_numpy_and_torch_fusion_parity_when_torch_installed():
         temperature=0.15,
     )
 
-    recipe = resolve_recipe("apache_2m")
+    recipe = resolve_recipe("platofold_2m_mol1")
     s_f_t, z_f_t, diag = prepare_recipient_trunk_torch(
         recipe=recipe,
         donor_payloads={
@@ -364,7 +364,7 @@ def test_numpy_and_torch_fusion_parity_when_torch_installed():
     )
     np.testing.assert_allclose(z_f_t.numpy(), z_f_np, rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(s_f_t.numpy(), s_f_np, rtol=1e-4, atol=1e-4)
-    assert diag["recipe"] == "apache_2m"
+    assert diag["recipe"] == "platofold_2m_mol1"
 
 
 def test_pack_trunk_payload_preserves_high_norm_mol1_s_without_fp16_overflow():
@@ -420,16 +420,16 @@ def test_rank_samples_by_consensus_prefers_agreeing_cluster():
 
 def test_recipes_and_required_alignment_files():
     default = resolve_recipe()
-    assert default.name == DEFAULT_PLATOFOLD_RECIPE == "platofold_4m"
-    assert default.recipient == "mol1"
+    assert default.name == DEFAULT_PLATOFOLD_RECIPE == "platofold_4m_ptx"
+    assert default.recipient == "protenix2"
     assert default.donors == ("mol1", "protenix2", "opendde2", "esmfold2")
     assert default.recycle_cleanup == 1
     assert default.temperature == pytest.approx(0.15)
     assert default.num_samples == 6
     assert required_alignment_files(default) == [
-        "alignments/protenix2_to_mol1_ridge.npz",
-        "alignments/opendde2_to_mol1_ridge.npz",
-        "alignments/esmfold2_to_mol1_ridge.npz",
+        "alignments/mol1_to_protenix2_ridge.npz",
+        "alignments/opendde2_to_protenix2_ridge.npz",
+        "alignments/esmfold2_to_protenix2_ridge.npz",
     ]
 
     for name in PLATOFOLD_RECIPES:
@@ -437,32 +437,32 @@ def test_recipes_and_required_alignment_files():
         for rel in required_alignment_files(recipe):
             assert rel in PLATOFOLD_MAP_SHA256
 
-    apache3 = resolve_recipe("apache_3m")
-    assert "esmfold2" not in apache3.donors
-    apache2_ptx = resolve_recipe("apache_2m", recipient="protenix2")
-    assert apache2_ptx.recipient == "protenix2"
-    assert required_alignment_files(apache2_ptx) == [
-        "alignments/mol1_to_protenix2_ridge.npz"
+    m3 = resolve_recipe("platofold_3m_ptx")
+    assert "esmfold2" not in m3.donors
+    m2_mol1 = resolve_recipe("platofold_2m_ptx", recipient="mol1")
+    assert m2_mol1.recipient == "mol1"
+    assert required_alignment_files(m2_mol1) == [
+        "alignments/protenix2_to_mol1_ridge.npz"
     ]
 
     with pytest.raises(ValueError, match="Unknown Platofold recipe"):
         resolve_recipe("nonexistent_recipe")
     with pytest.raises(ValueError, match="Unsupported Platofold recipient"):
-        resolve_recipe("platofold_4m", recipient="esmfold2")
+        resolve_recipe("platofold_4m_ptx", recipient="esmfold2")
     with pytest.raises(ValueError, match="Duplicate donors"):
-        resolve_recipe("apache_2m", donors=("mol1", "mol1"))
+        resolve_recipe("platofold_2m_ptx", donors=("mol1", "mol1"))
     with pytest.raises(ValueError, match="temperature"):
-        resolve_recipe("platofold_4m", temperature=0.0)
+        resolve_recipe("platofold_4m_ptx", temperature=0.0)
 
 
 def test_cache_keys_version_recipe_maps_and_flags(monkeypatch):
     base = {"input_str": ">A\nMKVLWA\n>B\nGIVEQC\n", "use_msa": True}
     k_default = get_cache_key("platofold", base)
-    k_ptx = get_cache_key("platofold", {**base, "recipe": "platofold_4m_ptx"})
-    k_a3 = get_cache_key("platofold", {**base, "recipe": "apache_3m"})
+    k_mol1 = get_cache_key("platofold", {**base, "recipe": "platofold_4m_mol1"})
+    k_m3 = get_cache_key("platofold", {**base, "recipe": "platofold_3m_ptx"})
     k_no_msa = get_cache_key("platofold", {**base, "use_msa": False})
     k_no_arr = get_cache_key("platofold", {**base, "download_confidence_data": False})
-    assert len({k_default, k_ptx, k_a3, k_no_msa, k_no_arr}) == 5
+    assert len({k_default, k_mol1, k_m3, k_no_msa, k_no_arr}) == 5
 
     monkeypatch.setattr(platofold_backend, "PLATOFOLD_MAPS_REVISION", "v2-test-rev")
     assert get_cache_key("platofold", base) != k_default

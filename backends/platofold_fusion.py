@@ -99,20 +99,9 @@ class PlatofoldRecipe:
     description: str = ""
 
 
-DEFAULT_PLATOFOLD_RECIPE = "platofold_4m"
+DEFAULT_PLATOFOLD_RECIPE = "platofold_4m_ptx"
 
 PLATOFOLD_RECIPES: dict[str, PlatofoldRecipe] = {
-    "platofold_4m": PlatofoldRecipe(
-        name="platofold_4m",
-        donors=("mol1", "protenix2", "opendde2", "esmfold2"),
-        recipient="mol1",
-        temperature=0.15,
-        recycle_cleanup=1,
-        num_samples=6,
-        num_steps=200,
-        selection="self_consensus",
-        description="4-model fusion into Mol-1 (best 3D DockQ accuracy)",
-    ),
     "platofold_4m_ptx": PlatofoldRecipe(
         name="platofold_4m_ptx",
         donors=("mol1", "protenix2", "opendde2", "esmfold2"),
@@ -122,21 +111,21 @@ PLATOFOLD_RECIPES: dict[str, PlatofoldRecipe] = {
         num_samples=6,
         num_steps=200,
         selection="self_consensus",
-        description="4-model fusion into Protenix-v2 (~2.5x faster diffusion, top ipSAE ranking)",
+        description="4-model fusion into Protenix-v2 (default, ~3x faster diffusion)",
     ),
-    "apache_3m": PlatofoldRecipe(
-        name="apache_3m",
-        donors=("mol1", "protenix2", "opendde2"),
+    "platofold_4m_mol1": PlatofoldRecipe(
+        name="platofold_4m_mol1",
+        donors=("mol1", "protenix2", "opendde2", "esmfold2"),
         recipient="mol1",
         temperature=0.15,
         recycle_cleanup=1,
         num_samples=6,
         num_steps=200,
         selection="self_consensus",
-        description="3-model pure Apache 2.0 fusion into Mol-1",
+        description="4-model fusion into Mol-1 (+1/75 DockQ, ~1.8x slower wall-clock)",
     ),
-    "apache_3m_ptx": PlatofoldRecipe(
-        name="apache_3m_ptx",
+    "platofold_3m_ptx": PlatofoldRecipe(
+        name="platofold_3m_ptx",
         donors=("mol1", "protenix2", "opendde2"),
         recipient="protenix2",
         temperature=0.15,
@@ -144,21 +133,21 @@ PLATOFOLD_RECIPES: dict[str, PlatofoldRecipe] = {
         num_samples=6,
         num_steps=200,
         selection="self_consensus",
-        description="3-model pure Apache 2.0 fusion into Protenix-v2",
+        description="3-model fusion (Mol-1 + Protenix-v2 + OpenDDE-v2) into Protenix-v2",
     ),
-    "apache_2m": PlatofoldRecipe(
-        name="apache_2m",
-        donors=("mol1", "protenix2"),
+    "platofold_3m_mol1": PlatofoldRecipe(
+        name="platofold_3m_mol1",
+        donors=("mol1", "protenix2", "opendde2"),
         recipient="mol1",
         temperature=0.15,
         recycle_cleanup=1,
         num_samples=6,
         num_steps=200,
         selection="self_consensus",
-        description="2-model lean Apache 2.0 fusion into Mol-1",
+        description="3-model fusion (Mol-1 + Protenix-v2 + OpenDDE-v2) into Mol-1",
     ),
-    "apache_2m_ptx": PlatofoldRecipe(
-        name="apache_2m_ptx",
+    "platofold_2m_ptx": PlatofoldRecipe(
+        name="platofold_2m_ptx",
         donors=("mol1", "protenix2"),
         recipient="protenix2",
         temperature=0.15,
@@ -166,7 +155,18 @@ PLATOFOLD_RECIPES: dict[str, PlatofoldRecipe] = {
         num_samples=6,
         num_steps=200,
         selection="self_consensus",
-        description="2-model lean Apache 2.0 fusion into Protenix-v2",
+        description="2-model fusion (Mol-1 + Protenix-v2) into Protenix-v2",
+    ),
+    "platofold_2m_mol1": PlatofoldRecipe(
+        name="platofold_2m_mol1",
+        donors=("mol1", "protenix2"),
+        recipient="mol1",
+        temperature=0.15,
+        recycle_cleanup=1,
+        num_samples=6,
+        num_steps=200,
+        selection="self_consensus",
+        description="2-model fusion (Mol-1 + Protenix-v2) into Mol-1",
     ),
 }
 

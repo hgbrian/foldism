@@ -7,8 +7,8 @@
 Runs donor Pairformer/Parcae trunks in parallel on L40S, aligns them via
 closed-form linear ridge maps (~2 MB each), fuses pair/single representations
 with per-pair distogram inverse-entropy precision weighting (tau = 0.15), and
-decodes through one MSA-free Pairformer recycle + diffusion in Mol-1 (default,
-best 3D DockQ) or Protenix-v2 (~2.5x faster diffusion, top ipSAE ranking).
+decodes through one MSA-free Pairformer recycle + diffusion in Protenix-v2
+(default, ~3x faster diffusion) or Mol-1 (optional, +1/75 DockQ at ~1.8x longer wall-clock).
 """
 
 from __future__ import annotations
