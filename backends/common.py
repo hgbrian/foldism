@@ -118,6 +118,8 @@ class FoldingApp:
 FOLDING_APPS: dict[str, FoldingApp] = {
     "opendde": FoldingApp("OpenDDE", "opendde", "OpenDDE v1", "normalized_fasta"),
     "mol1": FoldingApp("Mol-1", "mol1", "Mol-1 base", "normalized_fasta"),
+    "protenix2": FoldingApp("Protenix-v2", "protenix2", "Protenix-v2 (Apache 2.0)", "normalized_fasta"),
+    "platofold": FoldingApp("Platofold", "platofold", "Platofold multi-trunk latent fusion", "normalized_fasta"),
     "alphafold2": FoldingApp("AlphaFold2", "alphafold2", "AlphaFold2/ColabFold", "af2_fasta"),
     "esmfold2": FoldingApp("ESMFold 2", "esmfold2", "ESMFold 2 (Biohub, single-sequence)", "esmfold2_fasta"),
 }
@@ -287,12 +289,64 @@ def mol1_cache_key(params: dict) -> str:
     return native_confidence_cache_key("mol1", "e6e64866ee89640a91cef7ee777a85f1d8be03bb", params)
 
 
+def protenix2_cache_key(params: dict) -> str:
+    from .protenix2 import PROTENIX2_MODEL_NAME, PROTENIX2_PACKAGE_VERSION
+
+    return native_confidence_cache_key(
+        "protenix2", f"{PROTENIX2_MODEL_NAME}@{PROTENIX2_PACKAGE_VERSION}", params
+    )
+
+
+def platofold_cache_key(params: dict[str, Any]) -> str:
+    """Generate cache key for Platofold predictions including recipe, maps, and donor pins."""
+    from .esmfold2 import ESMC_HF_REVISION, ESMFOLD2_HF_REVISION, ESMFOLD2_RUNTIME
+    from .mol1 import MOL1_CHECKPOINT_SHA256, MOL1_REVISION
+    from .platofold import PLATOFOLD_MAPS_REVISION, resolve_platofold_recipe_from_params
+    from .platofold_trunks import OPENDDE2_CHECKPOINT_SHA256, OPENDDE2_REVISION
+    from .protenix2 import PROTENIX2_MODEL_NAME, PROTENIX2_PACKAGE_VERSION
+
+    recipe = resolve_platofold_recipe_from_params(params)
+    donor_pins = {
+        "esmfold2": f"{ESMFOLD2_HF_REVISION}:{ESMC_HF_REVISION}:{ESMFOLD2_RUNTIME}",
+        "mol1": f"{MOL1_REVISION}:{MOL1_CHECKPOINT_SHA256[:12]}",
+        "opendde2": f"{OPENDDE2_REVISION}:{OPENDDE2_CHECKPOINT_SHA256[:12]}",
+        "protenix2": f"{PROTENIX2_MODEL_NAME}@{PROTENIX2_PACKAGE_VERSION}",
+    }
+    values: dict[str, Any] = {
+        "model": "platofold",
+        "version": CACHE_VERSION,
+        "scores_version": "protein-pairs-v1-ipsae-20260103",
+        "recipe": recipe.name,
+        "donors": list(recipe.donors),
+        "recipient": recipe.recipient,
+        "temperature": recipe.temperature,
+        "recycle_cleanup": recipe.recycle_cleanup,
+        "selection": recipe.selection,
+        "maps_revision": PLATOFOLD_MAPS_REVISION,
+        "donor_pins": {d: donor_pins[d] for d in recipe.donors},
+        "recipient_pin": donor_pins[recipe.recipient],
+        "input": params.get("input_str", ""),
+        "seed": int(params.get("seed", 42)),
+        "num_samples": recipe.num_samples,
+        "num_steps": recipe.num_steps,
+        "use_msa": bool(params.get("use_msa", True)),
+        "calculate_actifptm": bool(params.get("calculate_actifptm", True)),
+    }
+    if params.get("download_confidence_data", True):
+        values["download_confidence_data"] = True
+    return sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def get_cache_key(method: str, params: dict[str, Any]) -> str:
     """Get cache key for any method."""
     if method == "opendde":
         return opendde_cache_key(params)
     if method == "mol1":
         return mol1_cache_key(params)
+    if method == "protenix2":
+        return protenix2_cache_key(params)
+    if method == "platofold":
+        return platofold_cache_key(params)
     if method == "alphafold2":
         return alphafold_cache_key(params)
     elif method == "esmfold2":
@@ -303,7 +357,7 @@ def get_cache_key(method: str, params: dict[str, Any]) -> str:
 
 def get_cache_subdir(method: str) -> str:
     """Get cache subdirectory for a method."""
-    if method in {"opendde", "mol1"}:
+    if method in {"opendde", "mol1", "protenix2", "platofold"}:
         return method
     if method == "alphafold2":
         return "alphafold2"

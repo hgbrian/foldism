@@ -75,7 +75,7 @@
   </svg>
   <h1 style="color: #333; font-size: 2rem; font-weight: 300; letter-spacing: 0.1em; margin: 0;">foldism</h1>
 </div>
-    <p class="subtitle">Protein structure prediction with ESMFold 2, OpenDDE, Mol-1, and AlphaFold 2</p>
+    <p class="subtitle">Protein structure prediction with ESMFold 2, OpenDDE, Mol-1, Protenix-v2, AlphaFold 2, and Platofold</p>
     <div class="panel">
         <h2>Input Sequence</h2>
         <form id="fold-form">
@@ -85,6 +85,8 @@
                 <label><input type="checkbox" name="method" value="esmfold2" checked> ESMFold 2</label>
                 <label><input type="checkbox" name="method" value="opendde"> OpenDDE</label>
                 <label><input type="checkbox" name="method" value="mol1"> Mol-1</label>
+                <label><input type="checkbox" name="method" value="protenix2"> Protenix-v2</label>
+                <label title="4-model latent fusion (~2–2.5 min wall-clock with parallel trunks, ~2–3x GPU-seconds vs single model)"><input type="checkbox" name="method" value="platofold"> Platofold <span style="color:#888; font-size:11px;">(~2–2.5 min, ~2–3x GPU-s)</span></label>
             </div>
             <div style="margin: 8px 0; font-size: 13px; color: #666;">
                 <label style="cursor:pointer;"><input type="checkbox" id="use-msa" checked style="margin-right: 4px;">Use MSA <span style="color:#999;">(recommended — fetches via ColabSearch and shares MSAs across selected models)</span></label>
@@ -95,6 +97,8 @@
                         <li><b>ESMFold 2</b> — runs without MSA, using sequence embeddings.</li>
                         <li><b>OpenDDE</b> — runs without MSA.</li>
                         <li><b>Mol-1</b> — runs without MSA.</li>
+                        <li><b>Protenix-v2</b> — runs without MSA.</li>
+                        <li><b>Platofold</b> — runs all donor trunks without MSA (best accuracy requires MSA).</li>
                     </ul>
                 </details>
                 <div class="active-option"><span id="confidence-download-estimate">Confidence array downloads: ~25 MB per model at 300 total residues; ~250 MB at 1,000, before compression.</span><br><span>Structure ZIPs include scores and percentiles, but no confidence arrays. Download arrays separately for each model.</span></div>
@@ -133,7 +137,7 @@
     <script>
         let viewer = null;
         let loadedStructures = {};
-        const methodColors = {'OpenDDE': '#0D9488', 'Mol-1': '#6366F1', 'AlphaFold2': '#F59E0B', 'ESMFold 2': '#EC4899'};
+        const methodColors = {'OpenDDE': '#0D9488', 'Mol-1': '#6366F1', 'Protenix-v2': '#2563EB', 'Platofold': '#10B981', 'AlphaFold2': '#F59E0B', 'ESMFold 2': '#EC4899'};
         function colorForMethod(name) {
             if (methodColors[name]) return methodColors[name];
             if (name && name.startsWith('Reference')) return '#6B7280';
@@ -258,6 +262,8 @@
         const methodConfigs = {
             'opendde': { name: 'OpenDDE', prefix: '[OpenDDE]' },
             'mol1': { name: 'Mol-1', prefix: '[Mol-1]' },
+            'protenix2': { name: 'Protenix-v2', prefix: '[Protenix-v2]' },
+            'platofold': { name: 'Platofold', prefix: '[Platofold]' },
             'alphafold2': { name: 'AlphaFold2', prefix: '[AlphaFold2]' },
             'esmfold2': { name: 'ESMFold 2', prefix: '[ESMFold2]' }
         };
@@ -311,6 +317,8 @@
             const detailedLogPrefixes = {
                 '[OpenDDE]': { key: 'opendde', name: 'OpenDDE' },
                 '[Mol-1]': { key: 'mol1', name: 'Mol-1' },
+                '[Protenix-v2]': { key: 'protenix2', name: 'Protenix-v2' },
+                '[Platofold]': { key: 'platofold', name: 'Platofold' },
                 '[AlphaFold2]': { key: 'alphafold2', name: 'AlphaFold2' },
                 '[ESMFold2]': { key: 'esmfold2', name: 'ESMFold 2' }
             };

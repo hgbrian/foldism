@@ -1,6 +1,6 @@
 """Multi-algorithm protein folding web interface.
 
-Backends: AlphaFold 2, ESMFold 2, OpenDDE, Mol-1.
+Backends: AlphaFold 2, ESMFold 2, OpenDDE, Mol-1, Protenix-v2, Platofold.
 
     uv run modal run foldism.py   # run
     uv run modal deploy foldism.py   # deploy
@@ -31,8 +31,10 @@ from backends import (
     esmfold2_predict,
     get_cache_key,
     get_cache_subdir,
-    opendde_predict,
     mol1_predict,
+    opendde_predict,
+    platofold_predict,
+    protenix2_predict,
 )
 from backends.common import job_store, log_store_key
 
@@ -176,7 +178,7 @@ def _normalize_scores(algo: str, raw: dict, use_msa: bool = False) -> bytes:
     def _first(v):
         return v[0] if isinstance(v, list) and v else v
 
-    if algo in {"opendde", "mol1"}:
+    if algo in {"opendde", "mol1", "protenix2", "platofold"}:
         unified = {
             "iptm": raw.get("iptm"),
             "ptm": raw.get("ptm"),
@@ -242,14 +244,17 @@ def _find_best_model_index(algo: str, outputs: list[tuple]) -> int:
     """Find best model index for given algorithm based on confidence scores."""
     files = {str(path): content for path, content in outputs}
 
-    if algo in {"opendde", "mol1"}:
+    if algo in {"opendde", "mol1", "protenix2", "platofold"}:
         best_idx, best_score = 0, -float("inf")
         for path, content in outputs:
             path_str = str(path)
             if "summary_confidence_sample_" in path_str and path_str.endswith(".json"):
                 try:
                     scores = json.loads(content)
-                    score = scores.get("ranking_score", 0)
+                    if algo == "platofold" and scores.get("foldism_consensus_score") is not None:
+                        score = float(scores["foldism_consensus_score"])
+                    else:
+                        score = scores.get("ranking_score", 0)
                     idx = int(
                         path_str.split("summary_confidence_sample_")[1].split(".")[0]
                     )
@@ -285,7 +290,7 @@ def _select_best_model(algo: str, outputs: list[tuple], use_msa: bool = False) -
     result = {}
     raw_scores: dict | None = None
 
-    if algo in {"opendde", "mol1"}:
+    if algo in {"opendde", "mol1", "protenix2", "platofold"}:
         best_idx = _find_best_model_index(algo, outputs)
         for path, content in outputs:
             path_str = str(path)
@@ -359,7 +364,7 @@ def _build_method_params(
         match = re.search(r"[a-f0-9]{6}", first_line)
         input_name = match.group(0) if match else "input"
 
-    if method in {"opendde", "mol1"}:
+    if method in {"opendde", "mol1", "protenix2", "platofold"}:
         params = {
             "input_str": converted_input,
             "input_name": input_name,
@@ -415,8 +420,13 @@ def run_algorithm(
     converted = convert_for_app(fasta_str, algo)
     params = _build_method_params(algo, converted, use_msa, run_name, msa_result=msa_result, original_fasta=fasta_str, calculate_actifptm=calculate_actifptm, download_confidence_data=download_confidence_data)
 
-    if algo in {"opendde", "mol1"}:
-        outputs = {"opendde": opendde_predict, "mol1": mol1_predict}[algo].remote(params=params, overwrite=overwrite)
+    if algo in {"opendde", "mol1", "protenix2", "platofold"}:
+        outputs = {
+            "opendde": opendde_predict,
+            "mol1": mol1_predict,
+            "protenix2": protenix2_predict,
+            "platofold": platofold_predict,
+        }[algo].remote(params=params, overwrite=overwrite)
     elif algo == "alphafold2":
         outputs = alphafold_predict.remote(params=params, overwrite=overwrite)
     elif algo == "esmfold2":
@@ -435,7 +445,7 @@ def run_algorithm(
 # =============================================================================
 
 
-MSA_BACKENDS = ("opendde", "mol1", "alphafold2", "esmfold2")
+MSA_BACKENDS = ("opendde", "mol1", "protenix2", "platofold", "alphafold2", "esmfold2")
 
 
 def _resolve_algorithms(algorithms: str | None) -> list[str]:
@@ -839,7 +849,7 @@ def _check_cache_inline(method: str, params: dict) -> list | None:
         print(f"[cache-check] {method} MISS: {cache_key}")
         return None
 
-    if method in {"esmfold2", "opendde", "mol1", "alphafold2"}:
+    if method in {"esmfold2", "opendde", "mol1", "protenix2", "platofold", "alphafold2"}:
         from backends.confidence import cache_supports
         if not cache_supports(cache_path, bool(params.get("calculate_actifptm", True)), bool(params.get("download_confidence_data", True))):
             return None
@@ -877,8 +887,13 @@ def fold_structure_web(
         if cached is not None:
             print(f"[{method}] Returning cached result ({len(cached)} files)")
             outputs = [(Path(f), c) for f, c in cached]
-        elif method in {"opendde", "mol1"}:
-            outputs = {"opendde": opendde_predict, "mol1": mol1_predict}[method].remote(params=params, job_id=job_id)
+        elif method in {"opendde", "mol1", "protenix2", "platofold"}:
+            outputs = {
+                "opendde": opendde_predict,
+                "mol1": mol1_predict,
+                "protenix2": protenix2_predict,
+                "platofold": platofold_predict,
+            }[method].remote(params=params, job_id=job_id)
         elif method == "alphafold2":
             outputs = alphafold_predict.remote(params=params, job_id=job_id)
         elif method == "esmfold2":
@@ -912,7 +927,7 @@ def _process_outputs_to_files(method: str, outputs: list, use_msa: bool = False)
     outputs_dict = {str(f): c for f, c in outputs}
     raw_scores: dict | None = None
 
-    if method in {"opendde", "mol1"}:
+    if method in {"opendde", "mol1", "protenix2", "platofold"}:
         best_idx = _find_best_model_index(method, outputs)
         for path, content in outputs:
             path_str = str(path)
@@ -1321,6 +1336,8 @@ def run_folding_job(
                 ("esmfold2", "esmfold2_logs", "ESMFold2"),
                 ("opendde", "opendde_logs", "OpenDDE"),
                 ("mol1", "mol1_logs", "Mol-1"),
+                ("protenix2", "protenix2_logs", "Protenix-v2"),
+                ("platofold", "platofold_logs", "Platofold"),
             ]
 
             for method_key, log_key, display_name in log_configs:
