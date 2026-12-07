@@ -46,18 +46,18 @@ Platofold runs donor Pairformer/Parcae trunks in parallel on Modal `L40S` GPUs, 
 
 Set `PLATOFOLD_RECIPE` to select a recipe (default: `platofold_4m`). Results below are from `N = 75` strictly post-`2025-06-30` public complexes (unpaired MSA, `N = 6` samples, `L40S`):
 
-| Method / Recipe | Donors → Recipient | License | Post-2025-06-30 DockQ ≥ 0.49 | Mean DockQ | DockQ ≥ 0.80 | Warm Wall Time | Relative GPU-s |
+| Method / Recipe | Donors → Recipient | License | Post-2025-06-30 DockQ ≥ 0.49 | Mean DockQ | DockQ ≥ 0.80 | Warm Wall Time | Est. GPU-s (vs Mol-1 / PTX2) |
 |---|---|---|---:|---:|---:|---:|---:|
-| `esmfold2` | single model | Non-commercial | 49.3% | 0.415 | 21.3% | ~12 s | 0.3× |
-| `protenix2` | single model | Apache 2.0 | 52.0% | 0.461 | 32.0% | ~42 s | 1.0× |
-| `mol1` | single model | Apache 2.0 | 62.7% | 0.517 | 33.3% | ~2.0 min | 2.8× |
-| **`platofold_4m` (default)** | `mol1+ptx2+odde2+esm2 → mol1` | Mixed | **72.0% (54/75)** | **0.595** | **41.3%** | ~2.0–2.5 min | ~2.5–3× |
-| `platofold_4m_ptx` | `mol1+ptx2+odde2+esm2 → protenix2` | Mixed | 70.7% (53/75) | 0.579 | 36.0% | ~2.0 min | ~2.3× |
-| `apache_3m` | `mol1+ptx2+odde2 → mol1` | Pure Apache 2.0 | — | — | — | ~2.0–2.5 min | ~2.4× |
-| `apache_3m_ptx` | `mol1+ptx2+odde2 → protenix2` | Pure Apache 2.0 | — | — | — | ~2.0 min | ~2.2× |
-| `apache_2m` / `apache_2m_ptx` | `mol1+ptx2 → mol1 / protenix2` | Pure Apache 2.0 | — | — | — | ~2.0 min | ~1.5× |
+| `esmfold2` | single model | MIT + Biohub AUP | 49.3% (37/75) | 0.420 | 22.7% | ~11 s | 11 s (0.1× / 0.3×) |
+| `protenix2` | single model | Apache 2.0 | 52.0% (39/75) | 0.465 | 32.0% | ~43 s | 43 s (0.4× / 1.0×) |
+| `mol1` | single model | Apache 2.0 | 62.7% (47/75) | 0.529 | 33.3% | ~2.0 min | 116 s (1.0× / 2.7×) |
+| **`platofold_4m` (default)** | `mol1+ptx2+odde2+esm2 → mol1` | Mixed | **72.0% cons+conf (70.7% self_conf)** | **0.595 / 0.589** | **41.3%** | ~2.0–2.5 min | ~180 s (~1.5× / ~4.2×) |
+| `platofold_4m_ptx` | `mol1+ptx2+odde2+esm2 → protenix2` | Mixed | 70.7% cons+conf (69.3% self_conf) | 0.579 / 0.575 | 41.3% | ~1.5–2.0 min | ~105 s (~0.9× / ~2.5×) |
+| `apache_3m` | `mol1+ptx2+odde2 → mol1` | Pure Apache 2.0 | 69.3% (52/75, ties combined cons) | 0.580 | 42.7% | ~2.0–2.5 min | ~175 s (~1.5× / ~4.1×) |
+| `apache_3m_ptx` | `mol1+ptx2+odde2 → protenix2` | Pure Apache 2.0 | 69.3% (52/75) | 0.572 | 36.0% | ~1.5–2.0 min | ~98 s (~0.8× / ~2.3×) |
+| `apache_2m` / `apache_2m_ptx` | `mol1+ptx2 → mol1 / protenix2` | Pure Apache 2.0 | 68.0% / 66.7% | 0.572 / 0.565 | 34.7% / 33.3% | ~1.5–2.0 min | ~150 s / ~72 s |
 
-Use `platofold_4m` for highest 3D complex accuracy (`100%` of the 4-model oracle). Use `platofold_4m_ptx` (or `apache_3m_ptx`) for ~2.5× faster diffusion and top ProteinBase within-target binder ranking (`0.7677` ipSAE AUROC across `N = 424` designs). Use `apache_3m` or `apache_2m` when you require pure Apache 2.0 weights only.
+Use `platofold_4m` for highest 3D complex accuracy (matches 100% of the 4-model oracle with intra-run `cons+conf`; statistically ties 24-sample combined output consensus at 69.3%). Use `apache_3m` / `apache_3m_ptx` for commercial-safe pure Apache 2.0 weights (zero Biohub AUP dependency). Protenix-v2 recipient recipes run diffusion ~3× faster than Mol-1 (`25.3 s` vs `80.6 s`). On ProteinBase binder triage (`N = 424`), `apache_2m_ptx` reaches `0.743` N-weighted within-target `ipSAE` AUROC (`0.768` unweighted) vs `0.737` for `mean(PTX2, Mol-1)` (`p = 0.73`, not significant); simple score averaging wins pooled AUROC (`0.707` vs `0.694`).
 
 ### Hosting Alignment Maps
 
