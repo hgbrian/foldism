@@ -32,6 +32,14 @@ PLATOFOLD_RECIPE=platofold_3m_single_ptx uvx modal run foldism.py --input-faa in
 uvx modal run foldism.py --input-faa input.faa --no-use-msa  # faster but lower quality
 ```
 
+## Which Model Should I Pick?
+
+| Tier | Recommended Model | Why |
+|---|---|---|
+| **Quick** | **`esmfold2`** | Fastest (`~5–10 s`). Best for quick sanity checks and monomers. |
+| **Good & fast** | **`protenix2`** *(or **`mol1`**)* | `protenix2` gives strong all-atom folding in `~13 s` H100 (`~40 s` L40S). Pick `mol1` for the best single-model complex accuracy (`43.4%` on `2026+` PDBs, Apache 2.0). |
+| **Bells & whistles** | **`platofold`** (`platofold_3m_ptx`) | Highest accuracy (`57.8%` on `2026+` PDBs, `+14.5 pp` over `mol1`). Runs 3 trunks in parallel + 7-subset Model Dropout, no saved alignment maps needed. |
+
 ## MSA pipeline
 - All backends share a single ColabSearch/MMseqs2 MSA fetch (Sokrypton's API),
   cached on a Modal Volume by sequence-set hash.
