@@ -15,12 +15,14 @@ from __future__ import annotations
 import importlib
 import json
 import os
-import subprocess
+import shutil
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from modal import Image
 
@@ -35,16 +37,6 @@ from .common import (
     write_log_line,
 )
 from .opendde import _fasta_to_opendde_json
-from .platofold_fusion import (
-    DEFAULT_PLATOFOLD_RECIPE,
-    PLATOFOLD_MAP_SHA256,
-    PLATOFOLD_MAPS_VERSION,
-    PlatofoldRecipe,
-    load_alignment_file,
-    required_alignment_files,
-    resolve_recipe,
-    verify_file_sha256,
-)
 from .platofold_trunks import (
     DONOR_TRUNK_FUNCTIONS,
     build_mol1_configs,
@@ -58,15 +50,16 @@ from .protenix2 import (
     protenix2_image,
 )
 
+if TYPE_CHECKING:
+    from .platofold_fusion import PlatofoldRecipe
+
 # =============================================================================
 # Alignment Map Configuration
 # =============================================================================
 
 PLATOFOLD_MAPS_REPO = os.environ.get("PLATOFOLD_MAPS_REPO", "hgbrian/platofold-maps")
 PLATOFOLD_MAPS_HF_REF = os.environ.get("PLATOFOLD_MAPS_HF_REF", "main")
-PLATOFOLD_MAPS_REVISION = os.environ.get(
-    "PLATOFOLD_MAPS_REVISION", PLATOFOLD_MAPS_VERSION
-)
+PLATOFOLD_MAPS_REVISION = os.environ.get("PLATOFOLD_MAPS_REVISION", "v1")
 PLATOFOLD_MAPS_ROOT = Path("/models/platofold") / PLATOFOLD_MAPS_REVISION
 PLATOFOLD_CACHE_ROOT = Path("/cache/platofold")
 
@@ -78,38 +71,40 @@ def _download_map_file(rel_path: str, destination: Path) -> None:
     )
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_name(f".{destination.name}.partial")
-    result = subprocess.run(
-        [
-            "curl",
-            "-fL",
-            "--retry",
-            "4",
-            "--retry-delay",
-            "3",
-            "--output",
-            str(partial),
-            url,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0 or not partial.exists() or partial.stat().st_size == 0:
+    for attempt in range(4):
+        try:
+            with (
+                urllib.request.urlopen(url, timeout=120) as response,
+                partial.open("wb") as stream,
+            ):
+                shutil.copyfileobj(response, stream, length=1024 * 1024)
+            if partial.exists() and partial.stat().st_size > 0:
+                partial.replace(destination)
+                return
+        except (urllib.error.URLError, OSError):
+            pass
         if partial.exists():
             partial.unlink()
-        raise FileNotFoundError(
-            f"Platofold alignment map not found at {destination} and failed to fetch "
-            f"{url}. Upload the ridge maps to Hugging Face ({PLATOFOLD_MAPS_REPO}) or "
-            f"seed the Modal volume with: modal volume put foldism-models "
-            f"<local_dir>/{rel_path} /platofold/{PLATOFOLD_MAPS_REVISION}/{rel_path}"
-        )
-    partial.replace(destination)
+        if attempt + 1 < 4:
+            time.sleep(3)
+    raise FileNotFoundError(
+        f"Platofold alignment map not found at {destination} and failed to fetch "
+        f"{url}. Upload the ridge maps to Hugging Face ({PLATOFOLD_MAPS_REPO}) or "
+        f"seed the Modal volume with: modal volume put foldism-models "
+        f"<local_dir>/{rel_path} /platofold/{PLATOFOLD_MAPS_REVISION}/{rel_path}"
+    )
 
 
 def ensure_platofold_maps(
     recipe: PlatofoldRecipe, maps_root: Path | None = None
 ) -> dict[str, Path]:
     """Ensure every ridge alignment file needed by ``recipe`` is present and verified."""
+    from .platofold_fusion import (
+        PLATOFOLD_MAP_SHA256,
+        required_alignment_files,
+        verify_file_sha256,
+    )
+
     root = maps_root or PLATOFOLD_MAPS_ROOT
     paths: dict[str, Path] = {}
     downloaded = False
@@ -130,6 +125,8 @@ def ensure_platofold_maps(
 
 def resolve_platofold_recipe_from_params(params: dict[str, Any]) -> PlatofoldRecipe:
     """Resolve the active recipe from request params and environment defaults."""
+    from .platofold_fusion import DEFAULT_PLATOFOLD_RECIPE, resolve_recipe
+
     recipe_name = (
         params.get("recipe")
         or os.environ.get("PLATOFOLD_RECIPE")
@@ -239,6 +236,21 @@ def _stage_subset_dump(
     return sample_offset + max_local + 1 if max_local >= 0 else sample_offset
 
 
+def _clone_data(obj: Any) -> Any:
+    """Recursively copy featurized input dicts and clone tensors across calls."""
+    import torch
+
+    if isinstance(obj, torch.Tensor):
+        return obj.clone()
+    if isinstance(obj, dict):
+        return {k: _clone_data(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_clone_data(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_clone_data(v) for v in obj)
+    return obj
+
+
 def _run_recipient_decode(
     *,
     recipient: str,
@@ -247,6 +259,10 @@ def _run_recipient_decode(
     job_id: str | None,
 ) -> list[tuple[Path, bytes]]:
     """Run donor trunks in parallel, fuse on GPU, and decode in ``recipient``."""
+    os.environ.setdefault("LAYERNORM_TYPE", "torch")
+    os.environ.setdefault("MMSEQS_SERVICE_HOST_URL", "DISABLED")
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
 
     if "/opt/foldism" not in sys.path:
@@ -258,7 +274,9 @@ def _run_recipient_decode(
         install_native,
     )
     from platofold_fusion import (
+        PLATOFOLD_MAP_SHA256,
         af3_trunk_decode_hook,
+        load_alignment_file,
         maps_to_torch,
         prepare_recipient_subsets_torch,
         unpack_trunk_payload,
@@ -378,7 +396,7 @@ def _run_recipient_decode(
             seed_everything(seed=seed, deterministic=True)
             torch.use_deterministic_algorithms(True, warn_only=True)
             donor_payloads[recipient] = extract_af3_trunk_from_runner(
-                runner, data, recipient
+                runner, _clone_data(data), recipient
             )
 
         for donor, handle in handles.items():
@@ -424,7 +442,7 @@ def _run_recipient_decode(
         total_recycle_s = 0.0
         subset_by_sample: dict[int, str] = {}
         sample_offset = 0
-        orig_dump_dir = runner.dumper.base_dump_dir
+        orig_dump_dir = runner.dumper.base_dir
         entity_poly_type = {
             k: v for k, v in data["entity_poly_type"].items() if v != "non-polymer"
         }
@@ -444,7 +462,7 @@ def _run_recipient_decode(
             os.environ["FOLDISM_CONFIDENCE_DIR"] = (
                 str(sub_out) if download_arrays else ""
             )
-            runner.dumper.base_dump_dir = str(sub_out)
+            runner.dumper.base_dir = str(sub_out)
             runner.model.N_cycle = max(1, sub_rc)
             seed_everything(seed=seed + sub_idx, deterministic=True)
             torch.use_deterministic_algorithms(True, warn_only=True)
@@ -455,7 +473,7 @@ def _run_recipient_decode(
                 z_trunk=entry["z"],
                 recycle_cleanup=sub_rc,
             ) as hook_info:
-                prediction = runner.predict(data)
+                prediction = runner.predict(_clone_data(data))
             total_recycle_s += float(hook_info.get("recycle_seconds", 0.0))
 
             runner.dumper.dump(
@@ -479,7 +497,7 @@ def _run_recipient_decode(
             del prediction
             torch.cuda.empty_cache()
 
-        runner.dumper.base_dump_dir = orig_dump_dir
+        runner.dumper.base_dir = orig_dump_dir
         os.environ["FOLDISM_CONFIDENCE_DIR"] = str(output) if download_arrays else ""
         del subset_states
         torch.cuda.empty_cache()
@@ -527,7 +545,7 @@ def _run_recipient_decode(
 # Modal Functions (Recipients + Lightweight CPU Router)
 # =============================================================================
 
-platofold_mol1_image = mol1_trunk_image.apt_install("curl")
+platofold_mol1_image = mol1_trunk_image
 platofold_protenix2_image = protenix2_image
 platofold_router_image = (
     Image.debian_slim(python_version="3.12")

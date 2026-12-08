@@ -13,10 +13,13 @@ compact ``.npz`` payload via ``pack_trunk_payload``.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
-import subprocess
+import shutil
 import sys
 import time
+import urllib.error
+import urllib.request
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -66,26 +69,28 @@ class _TrunkCaptured(Exception):
     """Internal control-flow signal raised right after trunk output capture."""
 
 
-def _download_with_curl(url: str, destination: Path) -> None:
+def _download_file(url: str, destination: Path, retries: int = 6) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_name(f".{destination.name}.partial")
-    subprocess.run(
-        [
-            "curl",
-            "-fL",
-            "--retry",
-            "6",
-            "--retry-delay",
-            "5",
-            "--output",
-            str(partial),
-            url,
-        ],
-        check=True,
-    )
-    if not partial.exists() or partial.stat().st_size == 0:
-        raise RuntimeError(f"OpenDDE-v2 asset download was empty: {url}")
-    partial.replace(destination)
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        try:
+            with (
+                urllib.request.urlopen(url, timeout=120) as response,
+                partial.open("wb") as stream,
+            ):
+                shutil.copyfileobj(response, stream, length=1024 * 1024)
+            if partial.exists() and partial.stat().st_size > 0:
+                partial.replace(destination)
+                return
+            raise RuntimeError(f"OpenDDE-v2 asset download was empty: {url}")
+        except (urllib.error.URLError, OSError, RuntimeError) as exc:
+            last_exc = exc
+            if partial.exists():
+                partial.unlink()
+            if attempt + 1 < retries:
+                time.sleep(5)
+    raise RuntimeError(f"Failed to download {url}: {last_exc}") from last_exc
 
 
 def _download_opendde2_assets() -> None:
@@ -103,7 +108,7 @@ def _download_opendde2_assets() -> None:
         print(f"[BUILD] OpenDDE-v2 assets present ({OPENDDE2_REVISION})")
         return
 
-    _download_with_curl(
+    _download_file(
         f"{OPENDDE2_HF_BASE}/checkpoints/v2/opendde_v2.pt",
         OPENDDE2_CHECKPOINT_PATH,
     )
@@ -114,7 +119,7 @@ def _download_opendde2_assets() -> None:
             f"OpenDDE-v2 checkpoint SHA-256 mismatch: {digest} != {OPENDDE2_CHECKPOINT_SHA256}"
         )
     for filename in OPENDDE_COMMON_ASSETS:
-        _download_with_curl(
+        _download_file(
             f"{OPENDDE2_HF_BASE}/common/{filename}",
             OPENDDE2_MODEL_ROOT / "common" / filename,
         )
@@ -128,18 +133,13 @@ def _download_opendde2_assets() -> None:
 
 _FUSION_FILE = Path(__file__).with_name("platofold_fusion.py")
 
-esmfold2_trunk_image = esmfold2_image.env(
-    {"CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONPATH": "/opt/foldism"}
-).add_local_file(_FUSION_FILE, "/opt/foldism/platofold_fusion.py")
+esmfold2_trunk_image = esmfold2_image.add_local_file(
+    _FUSION_FILE, "/opt/foldism/platofold_fusion.py"
+)
 
-mol1_trunk_image = mol1_image.env(
-    {
-        "LAYERNORM_TYPE": "torch",
-        "MMSEQS_SERVICE_HOST_URL": "DISABLED",
-        "CUBLAS_WORKSPACE_CONFIG": ":4096:8",
-        "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
-    }
-).add_local_file(_FUSION_FILE, "/opt/foldism/platofold_fusion.py")
+mol1_trunk_image = mol1_image.add_local_file(
+    _FUSION_FILE, "/opt/foldism/platofold_fusion.py"
+)
 
 opendde2_trunk_image = (
     Image.from_registry("aurekaresearch/opendde:v2")
@@ -322,6 +322,7 @@ def esmfold2_trunk(
     job_id: str | None = None,
 ) -> bytes:
     """Run ESMFold2 Parcae trunk only and return packed ``(z, entropy, contact_prob)``."""
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     import inspect
 
     from esm.models.esmfold2 import ESMFold2InputBuilder
@@ -507,6 +508,10 @@ def mol1_trunk(
     job_id: str | None = None,
 ) -> bytes:
     """Run Mol-1 20-cycle Pairformer trunk only and return packed payload."""
+    os.environ.setdefault("LAYERNORM_TYPE", "torch")
+    os.environ.setdefault("MMSEQS_SERVICE_HOST_URL", "DISABLED")
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
     from mol.data.inference.infer_dataloader import InferenceDataset
     from mol.runner.inference import InferenceRunner, update_inference_configs
@@ -589,9 +594,10 @@ def opendde2_trunk(
 ) -> bytes:
     """Run OpenDDE-v2 10-cycle Pairformer trunk only and return packed payload."""
     import torch
-    from opendde.data.infer_data_pipeline import InferenceDataset
+    from opendde.config.inference import apply_runtime_compatibility
+    from opendde.data.inference.featurizer import InferenceFeaturizer
     from opendde.utils.seed import seed_everything
-    from runner.inference import InferenceRunner, update_inference_configs
+    from runner.inference import InferenceRunner
 
     if "/opt/foldism" not in sys.path:
         sys.path.insert(0, "/opt/foldism")
@@ -609,15 +615,15 @@ def opendde2_trunk(
     with TemporaryDirectory() as directory:
         root = Path(directory)
         input_path = root / "input.json"
-        input_path.write_text(
-            _fasta_to_opendde_json(
-                input_str,
-                input_name,
-                seed,
-                msa_result if use_msa else None,
-                root / "msas",
-            )
+        input_json = _fasta_to_opendde_json(
+            input_str,
+            input_name,
+            seed,
+            msa_result if use_msa else None,
+            root / "msas",
         )
+        input_path.write_text(input_json)
+        job = json.loads(input_json)[0]
         configs = build_opendde2_configs(
             input_json_path=str(input_path),
             dump_dir=str(root / "out"),
@@ -627,14 +633,15 @@ def opendde2_trunk(
             n_sample=1,
         )
         runner = InferenceRunner(configs)
-        data, _atom_array, err = InferenceDataset(configs=configs)[0]
-        if err:
-            raise RuntimeError(f"OpenDDE-v2 featurization failed: {err}")
-        n_token = int(data["N_token"].item())
-        configs = update_inference_configs(configs, n_token)
-        runner.update_model_configs(configs)
+        configs = apply_runtime_compatibility(configs, runner.device)
+        runner.configs = configs
+        runner.model.configs = configs
         runner.model.N_cycle = 10
         seed_everything(seed=seed, deterministic=True)
+        data, _atom_array = InferenceFeaturizer(configs).featurize(job)
+        data["input_feature_dict"]["inference_seed"] = torch.tensor(
+            seed, dtype=torch.long
+        )
         torch.use_deterministic_algorithms(True, warn_only=True)
         captured = extract_af3_trunk_from_runner(runner, data, "opendde2")
 
