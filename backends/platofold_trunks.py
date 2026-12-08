@@ -261,7 +261,7 @@ def extract_af3_trunk_from_runner(
     if "/opt/foldism" not in sys.path:
         sys.path.insert(0, "/opt/foldism")
     from platofold_fusion import (
-        compute_distogram_entropy_torch,
+        compute_distogram_physical_stats_torch,
         distogram_head_from_module_torch,
     )
 
@@ -272,9 +272,12 @@ def extract_af3_trunk_from_runner(
     def _capture(*args: Any, **kwargs: Any) -> tuple[Any, Any, Any]:
         _s_inputs, s_t, z_t = orig_fn(*args, **kwargs)
         head = distogram_head_from_module_torch(model, donor, device=z_t.device)
-        entropy_t, contact_t = compute_distogram_entropy_torch(z_t, head)
+        sigma_t, contact_t, entropy_t = compute_distogram_physical_stats_torch(
+            z_t, head
+        )
         captured["z"] = z_t.detach().float().cpu().numpy()
         captured["s"] = s_t.detach().float().cpu().numpy()
+        captured["sigma_d"] = sigma_t.detach().float().cpu().numpy()
         captured["entropy"] = entropy_t.detach().float().cpu().numpy()
         captured["contact_prob"] = contact_t.detach().float().cpu().numpy()
         raise _TrunkCaptured
@@ -326,7 +329,7 @@ def esmfold2_trunk(
     if "/opt/foldism" not in sys.path:
         sys.path.insert(0, "/opt/foldism")
     from platofold_fusion import (
-        compute_distogram_entropy_torch,
+        compute_distogram_physical_stats_torch,
         distogram_head_from_module_torch,
         pack_trunk_payload,
     )
@@ -350,8 +353,11 @@ def esmfold2_trunk(
         if z_t.ndim == 4:
             z_t = z_t[0]
         head = distogram_head_from_module_torch(model, "esmfold2", device=z_t.device)
-        entropy_t, contact_t = compute_distogram_entropy_torch(z_t, head)
+        sigma_t, contact_t, entropy_t = compute_distogram_physical_stats_torch(
+            z_t, head
+        )
         captured["z"] = z_t.detach().float().cpu().numpy()
+        captured["sigma_d"] = sigma_t.detach().float().cpu().numpy()
         captured["entropy"] = entropy_t.detach().float().cpu().numpy()
         captured["contact_prob"] = contact_t.detach().float().cpu().numpy()
         raise _TrunkCaptured
@@ -395,6 +401,7 @@ def esmfold2_trunk(
         donor="esmfold2",
         z=captured["z"],
         s=None,
+        sigma_d=captured["sigma_d"],
         entropy=captured["entropy"],
         contact_prob=captured["contact_prob"],
     )
@@ -475,6 +482,7 @@ def protenix2_trunk(
         donor="protenix2",
         z=captured["z"],
         s=captured["s"],
+        sigma_d=captured["sigma_d"],
         entropy=captured["entropy"],
         contact_prob=captured["contact_prob"],
     )
@@ -555,6 +563,7 @@ def mol1_trunk(
         donor="mol1",
         z=captured["z"],
         s=captured["s"],
+        sigma_d=captured["sigma_d"],
         entropy=captured["entropy"],
         contact_prob=captured["contact_prob"],
     )
@@ -640,6 +649,7 @@ def opendde2_trunk(
         donor="opendde2",
         z=captured["z"],
         s=captured["s"],
+        sigma_d=captured["sigma_d"],
         entropy=captured["entropy"],
         contact_prob=captured["contact_prob"],
     )

@@ -91,82 +91,135 @@ class PlatofoldRecipe:
     name: str
     donors: tuple[str, ...]
     recipient: str
+    alignment_mode: str = "selfkey"
+    model_dropout: bool = True
     temperature: float = 0.15
+    tau_sigma: float = 1.05
+    tau_global: float = 0.08
     recycle_cleanup: int = 1
-    num_samples: int = 6
+    num_samples: int = 1
     num_steps: int = 200
-    selection: str = "self_consensus"
+    consensus_weight: float = 0.5
+    confidence_weight: float = 0.5
+    selection: str = "cons_conf_50_50"
     description: str = ""
 
 
-DEFAULT_PLATOFOLD_RECIPE = "platofold_4m_ptx"
+DEFAULT_PLATOFOLD_RECIPE = "platofold_3m_ptx"
 
 PLATOFOLD_RECIPES: dict[str, PlatofoldRecipe] = {
-    "platofold_4m_ptx": PlatofoldRecipe(
-        name="platofold_4m_ptx",
-        donors=("mol1", "protenix2", "opendde2", "esmfold2"),
-        recipient="protenix2",
-        temperature=0.15,
-        recycle_cleanup=1,
-        num_samples=6,
-        num_steps=200,
-        selection="self_consensus",
-        description="4-model fusion into Protenix-v2 (default, ~3x faster diffusion)",
-    ),
-    "platofold_4m_mol1": PlatofoldRecipe(
-        name="platofold_4m_mol1",
-        donors=("mol1", "protenix2", "opendde2", "esmfold2"),
-        recipient="mol1",
-        temperature=0.15,
-        recycle_cleanup=1,
-        num_samples=6,
-        num_steps=200,
-        selection="self_consensus",
-        description="4-model fusion into Mol-1 (+1/75 DockQ, ~1.8x slower wall-clock)",
-    ),
     "platofold_3m_ptx": PlatofoldRecipe(
         name="platofold_3m_ptx",
         donors=("mol1", "protenix2", "opendde2"),
         recipient="protenix2",
-        temperature=0.15,
+        alignment_mode="selfkey",
+        model_dropout=True,
+        tau_sigma=1.05,
+        tau_global=0.08,
         recycle_cleanup=1,
-        num_samples=6,
+        num_samples=1,
         num_steps=200,
-        selection="self_consensus",
-        description="3-model fusion (Mol-1 + Protenix-v2 + OpenDDE-v2) into Protenix-v2",
+        consensus_weight=0.5,
+        confidence_weight=0.5,
+        selection="cons_conf_50_50",
+        description=(
+            "Training-free 3-model fusion + 7-subset Model Dropout into Protenix-v2 "
+            "(default; on-the-fly alignment, no saved maps)"
+        ),
     ),
-    "platofold_3m_mol1": PlatofoldRecipe(
-        name="platofold_3m_mol1",
+    "platofold_3m_single_ptx": PlatofoldRecipe(
+        name="platofold_3m_single_ptx",
         donors=("mol1", "protenix2", "opendde2"),
-        recipient="mol1",
-        temperature=0.15,
+        recipient="protenix2",
+        alignment_mode="selfkey",
+        model_dropout=False,
+        tau_sigma=1.05,
+        tau_global=0.08,
         recycle_cleanup=1,
-        num_samples=6,
+        num_samples=1,
         num_steps=200,
-        selection="self_consensus",
-        description="3-model fusion (Mol-1 + Protenix-v2 + OpenDDE-v2) into Mol-1",
+        consensus_weight=0.5,
+        confidence_weight=0.5,
+        selection="cons_conf_50_50",
+        description="Training-free 3-model single-decode fusion into Protenix-v2",
     ),
     "platofold_2m_ptx": PlatofoldRecipe(
         name="platofold_2m_ptx",
         donors=("mol1", "protenix2"),
         recipient="protenix2",
-        temperature=0.15,
+        alignment_mode="selfkey",
+        model_dropout=True,
+        tau_sigma=1.05,
+        tau_global=0.08,
         recycle_cleanup=1,
-        num_samples=6,
+        num_samples=1,
         num_steps=200,
-        selection="self_consensus",
-        description="2-model fusion (Mol-1 + Protenix-v2) into Protenix-v2",
+        consensus_weight=0.5,
+        confidence_weight=0.5,
+        selection="cons_conf_50_50",
+        description="Training-free 2-model fusion + 3-subset dropout (Mol-1 + Protenix-v2)",
+    ),
+    "platofold_3m_mol1": PlatofoldRecipe(
+        name="platofold_3m_mol1",
+        donors=("mol1", "protenix2", "opendde2"),
+        recipient="mol1",
+        alignment_mode="selfkey",
+        model_dropout=True,
+        tau_sigma=1.05,
+        tau_global=0.08,
+        recycle_cleanup=1,
+        num_samples=1,
+        num_steps=200,
+        consensus_weight=0.5,
+        confidence_weight=0.5,
+        selection="cons_conf_50_50",
+        description="Training-free 3-model fusion + 7-subset dropout into Mol-1",
     ),
     "platofold_2m_mol1": PlatofoldRecipe(
         name="platofold_2m_mol1",
         donors=("mol1", "protenix2"),
         recipient="mol1",
+        alignment_mode="selfkey",
+        model_dropout=True,
+        tau_sigma=1.05,
+        tau_global=0.08,
+        recycle_cleanup=1,
+        num_samples=1,
+        num_steps=200,
+        consensus_weight=0.5,
+        confidence_weight=0.5,
+        selection="cons_conf_50_50",
+        description="Training-free 2-model fusion + 3-subset dropout into Mol-1",
+    ),
+    "platofold_4m_ptx": PlatofoldRecipe(
+        name="platofold_4m_ptx",
+        donors=("mol1", "protenix2", "opendde2", "esmfold2"),
+        recipient="protenix2",
+        alignment_mode="saved",
+        model_dropout=False,
         temperature=0.15,
         recycle_cleanup=1,
         num_samples=6,
         num_steps=200,
+        consensus_weight=1.0,
+        confidence_weight=0.0,
         selection="self_consensus",
-        description="2-model fusion (Mol-1 + Protenix-v2) into Mol-1",
+        description="Legacy 4-model saved-map recipe (includes ESMFold2)",
+    ),
+    "platofold_4m_mol1": PlatofoldRecipe(
+        name="platofold_4m_mol1",
+        donors=("mol1", "protenix2", "opendde2", "esmfold2"),
+        recipient="mol1",
+        alignment_mode="saved",
+        model_dropout=False,
+        temperature=0.15,
+        recycle_cleanup=1,
+        num_samples=6,
+        num_steps=200,
+        consensus_weight=1.0,
+        confidence_weight=0.0,
+        selection="self_consensus",
+        description="Legacy 4-model saved-map recipe into Mol-1 (includes ESMFold2)",
     ),
 }
 
@@ -215,7 +268,11 @@ def resolve_recipe(
     *,
     recipient: str | None = None,
     donors: Sequence[str] | None = None,
+    alignment_mode: str | None = None,
+    model_dropout: bool | None = None,
     temperature: float | None = None,
+    tau_sigma: float | None = None,
+    tau_global: float | None = None,
     recycle_cleanup: int | None = None,
     num_samples: int | None = None,
     num_steps: int | None = None,
@@ -228,7 +285,13 @@ def resolve_recipe(
     base = PLATOFOLD_RECIPES[name]
     rec_donors = tuple(donors) if donors is not None else base.donors
     rec_recipient = recipient if recipient is not None else base.recipient
+    rec_align = alignment_mode if alignment_mode is not None else base.alignment_mode
+    rec_dropout = (
+        bool(model_dropout) if model_dropout is not None else base.model_dropout
+    )
     rec_temp = float(temperature) if temperature is not None else base.temperature
+    rec_tsig = float(tau_sigma) if tau_sigma is not None else base.tau_sigma
+    rec_tglob = float(tau_global) if tau_global is not None else base.tau_global
     rec_rc = (
         int(recycle_cleanup) if recycle_cleanup is not None else base.recycle_cleanup
     )
@@ -247,8 +310,20 @@ def resolve_recipe(
         raise ValueError(
             f"Unsupported Platofold recipient {rec_recipient!r}; expected one of: {valid_rec}"
         )
+    if rec_align not in {"selfkey", "saved"}:
+        raise ValueError(
+            f"alignment_mode must be 'selfkey' or 'saved', got {rec_align!r}"
+        )
+    if rec_align == "selfkey" and rec_recipient not in rec_donors:
+        raise ValueError(
+            f"On-the-fly alignment requires recipient {rec_recipient!r} in donors {rec_donors}"
+        )
     if not math.isfinite(rec_temp) or rec_temp <= 0.0:
         raise ValueError(f"temperature must be positive and finite, got {rec_temp}")
+    if not math.isfinite(rec_tsig) or rec_tsig <= 0.0:
+        raise ValueError(f"tau_sigma must be positive and finite, got {rec_tsig}")
+    if not math.isfinite(rec_tglob) or rec_tglob < 0.0:
+        raise ValueError(f"tau_global must be >= 0 and finite, got {rec_tglob}")
     if rec_rc < 0:
         raise ValueError(f"recycle_cleanup must be >= 0, got {rec_rc}")
     if rec_samples < 1:
@@ -260,17 +335,41 @@ def resolve_recipe(
         name=base.name,
         donors=rec_donors,
         recipient=rec_recipient,
+        alignment_mode=rec_align,
+        model_dropout=rec_dropout,
         temperature=rec_temp,
+        tau_sigma=rec_tsig,
+        tau_global=rec_tglob,
         recycle_cleanup=rec_rc,
         num_samples=rec_samples,
         num_steps=rec_steps,
+        consensus_weight=base.consensus_weight,
+        confidence_weight=base.confidence_weight,
         selection=base.selection,
         description=base.description,
     )
 
 
+def enumerate_donor_subsets(
+    donors: Sequence[str],
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Return all non-empty donor subsets ordered from largest to smallest."""
+    from itertools import combinations
+
+    short = {"mol1": "m", "protenix2": "p", "opendde2": "o", "esmfold2": "e"}
+    donor_tuple = tuple(donors)
+    out: list[tuple[str, tuple[str, ...]]] = []
+    for size in range(len(donor_tuple), 0, -1):
+        for combo in combinations(donor_tuple, size):
+            tag = "".join(short.get(d, d[:1]) for d in combo)
+            out.append((tag, combo))
+    return out
+
+
 def required_alignment_files(recipe: PlatofoldRecipe) -> list[str]:
-    """Return relative paths of ridge alignment files needed by ``recipe``."""
+    """Return relative paths of saved ridge files needed by ``recipe`` (empty for selfkey)."""
+    if recipe.alignment_mode == "selfkey":
+        return []
     return [
         f"alignments/{donor}_to_{recipe.recipient}_ridge.npz"
         for donor in recipe.donors
@@ -589,6 +688,183 @@ def compute_distogram_entropy_np(
     return entropy, contact
 
 
+def compute_distogram_physical_stats_np(
+    z: np.ndarray, head: Mapping[str, Any], *, max_dist: float = 22.0
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute physical distance spread ``sigma_d`` (A), ``P(d < 12 A)``, and entropy in NumPy.
+
+    Clamping bin centers to ``max_dist`` (22.0 A) puts 64-bin and 96-bin distograms
+    on the same physical Angstrom scale.
+    """
+    z32 = np.asarray(z, dtype=np.float32)
+    weight = np.asarray(head["weight"], dtype=np.float32)
+    bias = np.asarray(head["bias"], dtype=np.float32)
+    sym_mode = str(head["sym_mode"])
+    centers = np.minimum(
+        np.asarray(head["bin_centers"], dtype=np.float32), np.float32(max_dist)
+    )
+    contact_mask = np.asarray(head["contact_mask"], dtype=bool)
+
+    raw = z32 @ weight.T
+    mate = np.swapaxes(raw, 0, 1)
+    if sym_mode == "z_sum":
+        logits = raw + mate + bias
+    elif sym_mode == "sum":
+        logits = (raw + bias) + (mate + bias)
+    elif sym_mode == "mean":
+        logits = 0.5 * ((raw + bias) + (mate + bias))
+    else:
+        logits = raw + bias
+
+    shifted = logits - logits.max(axis=-1, keepdims=True)
+    log_sum_exp = np.log(np.exp(shifted).sum(axis=-1, keepdims=True))
+    log_p = shifted - log_sum_exp
+    probs = np.exp(log_p)
+
+    mu = (probs * centers[None, None, :]).sum(axis=-1)
+    var = (probs * np.square(centers[None, None, :] - mu[..., None])).sum(axis=-1)
+    sigma_d = np.sqrt(np.maximum(var, 1e-6)).astype(np.float32)
+    contact = np.clip(probs[..., contact_mask].sum(axis=-1), 0.0, 1.0).astype(
+        np.float32
+    )
+    log_n_bins = math.log(float(weight.shape[0]))
+    entropy = np.clip(-(probs * log_p).sum(axis=-1) / log_n_bins, 0.0, 1.0).astype(
+        np.float32
+    )
+    return sigma_d, contact, entropy
+
+
+def compute_global_interface_sharpness_np(
+    sigma_d: np.ndarray,
+    contact_prob: np.ndarray,
+    chain_ids: np.ndarray | None = None,
+    *,
+    top_k: int = 128,
+) -> float:
+    """Mean top-k inter-chain contact sharpness ``P(contact) * clip(1 - sigma_d / 7, 0, 1)``."""
+    sig = np.asarray(sigma_d, dtype=np.float32)
+    cp = np.asarray(contact_prob, dtype=np.float32)
+    length = int(sig.shape[0])
+    sharp = np.clip(1.0 - sig / 7.0, 0.0, 1.0)
+    pair_conf = cp * sharp
+    if chain_ids is not None and len(set(np.asarray(chain_ids).tolist())) >= 2:
+        cids = np.asarray(chain_ids)
+        mask = cids[:, None] != cids[None, :]
+    else:
+        mask = ~np.eye(length, dtype=bool)
+    vals = np.where(mask, pair_conf, 0.0).reshape(-1)
+    k_eff = min(int(top_k), int(vals.size))
+    if k_eff <= 0:
+        return 0.0
+    top_vals = np.partition(vals, -k_eff)[-k_eff:]
+    return float(np.mean(top_vals))
+
+
+def fit_selfkey_align_np(
+    z_src: np.ndarray,
+    z_dst: np.ndarray,
+    s_src: np.ndarray | None = None,
+    s_dst: np.ndarray | None = None,
+    *,
+    rel_ridge_z: float = 1e-2,
+    rel_ridge_s: float = 5e-2,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Fit a training-free closed-form ridge alignment directly on the current protein."""
+    zx = np.asarray(z_src, dtype=np.float32)
+    zy = np.asarray(z_dst, dtype=np.float32)
+    d_x = int(zx.shape[-1])
+    mu_x = zx.mean(axis=(0, 1))
+    mu_y = zy.mean(axis=(0, 1))
+    xc = (zx - mu_x).reshape(-1, d_x)
+    yc = (zy - mu_y).reshape(-1, zy.shape[-1])
+    xtx = xc.T @ xc
+    reg_z = np.float32(rel_ridge_z) * max(float(np.mean(np.diag(xtx))), 1e-6)
+    w_z = np.linalg.solve(xtx + reg_z * np.eye(d_x, dtype=np.float32), xc.T @ yc)
+    z_pred_c = (zx - mu_x) @ w_z
+    var_y = float(np.mean(np.square(zy - mu_y)))
+    var_p = float(np.mean(np.square(z_pred_c)))
+    scale_z = float(np.clip(math.sqrt(var_y / max(var_p, 1e-6)), 0.5, 1.5))
+    z_aligned = (mu_y + scale_z * z_pred_c).astype(np.float32)
+
+    if s_src is None or s_dst is None:
+        return z_aligned, None
+
+    sx = np.asarray(s_src, dtype=np.float32)
+    sy = np.asarray(s_dst, dtype=np.float32)
+    ds_x = int(sx.shape[-1])
+    mu_sx = sx.mean(axis=0)
+    mu_sy = sy.mean(axis=0)
+    sxc = sx - mu_sx
+    syc = sy - mu_sy
+    sxtx = sxc.T @ sxc
+    reg_s = np.float32(rel_ridge_s) * max(float(np.mean(np.diag(sxtx))), 1e-6)
+    w_s = np.linalg.solve(sxtx + reg_s * np.eye(ds_x, dtype=np.float32), sxc.T @ syc)
+    s_pred_c = sxc @ w_s
+    svar_y = float(np.mean(np.square(syc)))
+    svar_p = float(np.mean(np.square(s_pred_c)))
+    scale_s = float(np.clip(math.sqrt(svar_y / max(svar_p, 1e-6)), 0.5, 1.5))
+    s_aligned = (mu_sy + scale_s * s_pred_c).astype(np.float32)
+    return z_aligned, s_aligned
+
+
+def gated_sigma_fuse_np(
+    *,
+    z_list: Sequence[np.ndarray],
+    s_list: Sequence[np.ndarray | None],
+    sigmas: Sequence[np.ndarray],
+    contact_probs: Sequence[np.ndarray],
+    global_confs: Sequence[float],
+    tau_sigma: float = 1.05,
+    tau_global: float = 0.08,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, np.ndarray]:
+    """Fuse aligned trunks by physical distance spread (A) + global interface sharpness."""
+    k = len(z_list)
+    if (
+        not (k == len(s_list) == len(sigmas) == len(contact_probs) == len(global_confs))
+        or k < 1
+    ):
+        raise ValueError(f"Need >= 1 aligned trunk with matching lists, got {k}")
+    length = int(z_list[0].shape[0])
+    if k == 1:
+        pair_w = np.ones((1, length, length), dtype=np.float32)
+        res_w = np.ones((1, length), dtype=np.float32)
+        s_out = (
+            None if s_list[0] is None else np.asarray(s_list[0], dtype=np.float32).copy()
+        )
+        return np.asarray(z_list[0], dtype=np.float32).copy(), s_out, pair_w, res_w
+
+    sig_stack = np.stack([np.asarray(s, dtype=np.float32) for s in sigmas], axis=0)
+    logits = -sig_stack / np.float32(tau_sigma)
+    if tau_global > 0.0:
+        g_arr = np.asarray(global_confs, dtype=np.float32)
+        logits = logits + (g_arr[:, None, None] / np.float32(tau_global))
+    logits -= logits.max(axis=0, keepdims=True)
+    exp_w = np.exp(logits)
+    pair_w = (exp_w / exp_w.sum(axis=0, keepdims=True)).astype(np.float32)
+
+    z_stack = np.stack([np.asarray(z, dtype=np.float32) for z in z_list], axis=0)
+    z_fused = np.sum(pair_w[:, :, :, None] * z_stack, axis=0).astype(np.float32)
+
+    cp_stack = np.stack(
+        [np.asarray(cp, dtype=np.float32) for cp in contact_probs], axis=0
+    )
+    importance = (pair_w * cp_stack).sum(axis=0)
+    np.fill_diagonal(importance, 0.0)
+    row_mass = importance.sum(axis=1)
+    has_contacts = row_mass > 1e-12
+    safe_mass = np.where(has_contacts, row_mass, np.ones_like(row_mass))
+    norm_imp = importance / safe_mass[:, None]
+    contact_res_w = (pair_w * norm_imp[None, :, :]).sum(axis=2)
+    res_w = np.where(has_contacts[None, :], contact_res_w, pair_w.mean(axis=2))
+    res_w = (res_w / res_w.sum(axis=0, keepdims=True)).astype(np.float32)
+
+    s_fused = None
+    if s_list[0] is not None:
+        s_stack = np.stack([np.asarray(s, dtype=np.float32) for s in s_list], axis=0)
+        s_fused = np.sum(res_w[:, :, None] * s_stack, axis=0).astype(np.float32)
+    return z_fused, s_fused, pair_w, res_w
+
+
 def precision_fuse_np(
     *,
     z_list: Sequence[np.ndarray],
@@ -660,6 +936,7 @@ def pack_trunk_payload(
     s: np.ndarray | None,
     entropy: np.ndarray,
     contact_prob: np.ndarray,
+    sigma_d: np.ndarray | None = None,
 ) -> bytes:
     """Serialize one donor trunk payload to pickle-free ``.npz`` bytes.
 
@@ -683,6 +960,8 @@ def pack_trunk_payload(
         "entropy": np.asarray(entropy, dtype=np.float32),
         "contact_prob": np.asarray(contact_prob, dtype=np.float32),
     }
+    if sigma_d is not None:
+        arrays["sigma_d"] = np.asarray(sigma_d, dtype=np.float32)
     if s is not None:
         s32 = np.asarray(s, dtype=np.float32)
         if not np.isfinite(s32).all():
@@ -697,13 +976,16 @@ def pack_trunk_payload(
 def unpack_trunk_payload(raw: bytes) -> dict[str, Any]:
     """Deserialize one donor trunk payload produced by ``pack_trunk_payload``."""
     data = _npz_dict(raw)
-    return {
+    out: dict[str, Any] = {
         "donor": str(np.asarray(data["donor"]).item()),
         "z": data["z"],
         "s": data.get("s"),
         "entropy": np.asarray(data["entropy"], dtype=np.float32),
         "contact_prob": np.asarray(data["contact_prob"], dtype=np.float32),
     }
+    if "sigma_d" in data:
+        out["sigma_d"] = np.asarray(data["sigma_d"], dtype=np.float32)
+    return out
 
 
 # =============================================================================
@@ -886,6 +1168,199 @@ def compute_distogram_entropy_torch(
     return entropy, contact
 
 
+def compute_distogram_physical_stats_torch(
+    z: Any,
+    head: Mapping[str, Any],
+    *,
+    max_dist: float = 22.0,
+    row_chunk: int = 128,
+) -> tuple[Any, Any, Any]:
+    """Compute physical distance spread ``sigma_d`` (A), ``P(d < 12 A)``, and entropy on GPU."""
+    import torch
+    import torch.nn.functional as F
+
+    length = int(z.shape[0])
+    weight, bias = head["weight"], head["bias"]
+    sym_mode, contact_mask = head["sym_mode"], head["contact_mask"]
+    centers = head["bin_centers"].float().clamp(max=float(max_dist))
+    n_bins = int(weight.shape[0])
+    log_n_bins = math.log(float(n_bins))
+
+    raw = torch.empty((length, length, n_bins), dtype=torch.float32, device=z.device)
+    w_t = weight.t()
+    for start in range(0, length, row_chunk):
+        end = min(length, start + row_chunk)
+        raw[start:end] = z[start:end].float() @ w_t
+
+    sigma_d = torch.empty((length, length), dtype=torch.float32, device=z.device)
+    contact = torch.empty((length, length), dtype=torch.float32, device=z.device)
+    entropy = torch.empty((length, length), dtype=torch.float32, device=z.device)
+    for start in range(0, length, row_chunk):
+        end = min(length, start + row_chunk)
+        mate = raw[:, start:end].transpose(0, 1)
+        if sym_mode == "z_sum":
+            logits = raw[start:end] + mate + bias
+        elif sym_mode == "sum":
+            logits = (raw[start:end] + bias) + (mate + bias)
+        elif sym_mode == "mean":
+            logits = 0.5 * ((raw[start:end] + bias) + (mate + bias))
+        else:
+            logits = raw[start:end] + bias
+        log_p = F.log_softmax(logits, dim=-1)
+        probs = log_p.exp()
+        mu = (probs * centers[None, None, :]).sum(dim=-1)
+        var = (probs * (centers[None, None, :] - mu.unsqueeze(-1)).square()).sum(dim=-1)
+        sigma_d[start:end] = var.clamp(min=1e-6).sqrt()
+        contact[start:end] = probs[..., contact_mask].sum(dim=-1).clamp_(0.0, 1.0)
+        entropy[start:end] = (-(probs * log_p).sum(dim=-1) / log_n_bins).clamp_(
+            0.0, 1.0
+        )
+    del raw
+    return sigma_d, contact, entropy
+
+
+def fit_selfkey_align_torch(
+    z_src: Any,
+    z_dst: Any,
+    s_src: Any = None,
+    s_dst: Any = None,
+    *,
+    out_dtype: Any,
+    rel_ridge_z: float = 1e-2,
+    rel_ridge_s: float = 5e-2,
+    row_chunk: int = 64,
+) -> tuple[Any, Any]:
+    """Fit a training-free closed-form ridge alignment on the current protein on GPU."""
+    import torch
+
+    length = int(z_src.shape[0])
+    d_x, d_y = int(z_src.shape[-1]), int(z_dst.shape[-1])
+    device = z_src.device
+
+    sum_x = torch.zeros(d_x, dtype=torch.float32, device=device)
+    sum_y = torch.zeros(d_y, dtype=torch.float32, device=device)
+    for start in range(0, length, row_chunk):
+        end = min(length, start + row_chunk)
+        sum_x += z_src[start:end].float().sum(dim=(0, 1))
+        sum_y += z_dst[start:end].float().sum(dim=(0, 1))
+    n_pairs = float(length * length)
+    mu_x = sum_x / n_pairs
+    mu_y = sum_y / n_pairs
+
+    xtx = torch.zeros((d_x, d_x), dtype=torch.float32, device=device)
+    xty = torch.zeros((d_x, d_y), dtype=torch.float32, device=device)
+    var_y_sum = torch.zeros((), dtype=torch.float32, device=device)
+    for start in range(0, length, row_chunk):
+        end = min(length, start + row_chunk)
+        xc = (z_src[start:end].float() - mu_x).reshape(-1, d_x)
+        yc = (z_dst[start:end].float() - mu_y).reshape(-1, d_y)
+        xtx += xc.t() @ xc
+        xty += xc.t() @ yc
+        var_y_sum += yc.square().sum()
+
+    reg_z = float(rel_ridge_z) * max(float(xtx.diagonal().mean().item()), 1e-6)
+    eye_z = torch.eye(d_x, dtype=torch.float32, device=device)
+    w_z = torch.linalg.solve(xtx + reg_z * eye_z, xty)
+
+    var_p_sum = torch.zeros((), dtype=torch.float32, device=device)
+    for start in range(0, length, row_chunk):
+        end = min(length, start + row_chunk)
+        pred_c = (z_src[start:end].float() - mu_x) @ w_z
+        var_p_sum += pred_c.square().sum()
+    scale_z = float(
+        torch.sqrt(var_y_sum / var_p_sum.clamp(min=1e-6)).clamp(0.5, 1.5).item()
+    )
+
+    z_out = torch.empty((length, length, d_y), dtype=out_dtype, device=device)
+    for start in range(0, length, row_chunk):
+        end = min(length, start + row_chunk)
+        pred = mu_y + scale_z * ((z_src[start:end].float() - mu_x) @ w_z)
+        z_out[start:end] = pred.to(dtype=out_dtype)
+
+    if s_src is None or s_dst is None:
+        return z_out, None
+
+    sx = s_src.float()
+    sy = s_dst.float()
+    ds_x = int(sx.shape[-1])
+    mu_sx = sx.mean(dim=0)
+    mu_sy = sy.mean(dim=0)
+    sxc = sx - mu_sx
+    syc = sy - mu_sy
+    sxtx = sxc.t() @ sxc
+    reg_s = float(rel_ridge_s) * max(float(sxtx.diagonal().mean().item()), 1e-6)
+    eye_s = torch.eye(ds_x, dtype=torch.float32, device=device)
+    w_s = torch.linalg.solve(sxtx + reg_s * eye_s, sxc.t() @ syc)
+    s_pred_c = sxc @ w_s
+    svar_y = syc.square().mean()
+    svar_p = s_pred_c.square().mean().clamp(min=1e-6)
+    scale_s = float(torch.sqrt(svar_y / svar_p).clamp(0.5, 1.5).item())
+    s_out = (mu_sy + scale_s * s_pred_c).float()
+    return z_out, s_out
+
+
+def gated_sigma_fuse_torch(
+    *,
+    z_list: list[Any],
+    s_list: list[Any],
+    sigmas: list[Any],
+    contact_probs: list[Any],
+    global_confs: Sequence[float],
+    tau_sigma: float = 1.05,
+    tau_global: float = 0.08,
+    row_chunk: int = 64,
+) -> tuple[Any, Any, Any, Any]:
+    """Fuse aligned trunks by physical distance spread (A) + global interface sharpness on GPU."""
+    import torch
+
+    k = len(z_list)
+    if (
+        not (k == len(s_list) == len(sigmas) == len(contact_probs) == len(global_confs))
+        or k < 1
+    ):
+        raise ValueError(f"Need >= 1 aligned trunk with matching lists, got {k}")
+    length, c_z = int(z_list[0].shape[0]), int(z_list[0].shape[-1])
+    device = z_list[0].device
+    if k == 1:
+        pair_w = torch.ones((1, length, length), dtype=torch.float32, device=device)
+        res_w = torch.ones((1, length), dtype=torch.float32, device=device)
+        s_out = None if s_list[0] is None else s_list[0].float().clone()
+        return z_list[0].clone(), s_out, pair_w, res_w
+
+    logits = -torch.stack(sigmas, dim=0) / float(tau_sigma)
+    if tau_global > 0.0:
+        g_t = torch.tensor(global_confs, dtype=torch.float32, device=device)
+        logits = logits + (g_t[:, None, None] / float(tau_global))
+    pair_w = torch.softmax(logits, dim=0)
+
+    z_fused = torch.empty_like(z_list[0])
+    for start in range(0, length, row_chunk):
+        end = min(length, start + row_chunk)
+        acc = torch.zeros(
+            (end - start, length, c_z), dtype=torch.float32, device=device
+        )
+        for i in range(k):
+            acc.addcmul_(pair_w[i, start:end, :, None], z_list[i][start:end].float())
+        z_fused[start:end] = acc.to(dtype=z_fused.dtype)
+
+    cp_stack = torch.stack(contact_probs, dim=0)
+    importance = (pair_w * cp_stack).sum(dim=0)
+    importance.fill_diagonal_(0.0)
+    row_mass = importance.sum(dim=1)
+    has_contacts = row_mass > 1e-12
+    safe_mass = torch.where(has_contacts, row_mass, torch.ones_like(row_mass))
+    norm_imp = importance / safe_mass[:, None]
+    contact_res_w = (pair_w * norm_imp[None, :, :]).sum(dim=2)
+    res_w = torch.where(has_contacts[None, :], contact_res_w, pair_w.mean(dim=2))
+    res_w = res_w / res_w.sum(dim=0, keepdim=True)
+    s_fused = None
+    if s_list[0] is not None:
+        s_fused = (
+            res_w[:, :, None] * torch.stack([s.float() for s in s_list], dim=0)
+        ).sum(0)
+    return z_fused, s_fused, pair_w, res_w
+
+
 def precision_fuse_torch(
     *,
     z_list: list[Any],
@@ -945,25 +1420,46 @@ def precision_fuse_torch(
     return z_fused, s_fused, pair_w, res_w
 
 
-def prepare_recipient_trunk_torch(
+def prepare_recipient_subsets_torch(
     *,
     recipe: PlatofoldRecipe,
     donor_payloads: Mapping[str, Mapping[str, Any]],
-    maps_by_donor: Mapping[str, Mapping[str, Any] | None],
+    maps_by_donor: Mapping[str, Mapping[str, Any] | None] | None,
+    chain_ids: np.ndarray | None,
     device: Any,
-) -> tuple[Any, Any, dict[str, Any]]:
-    """Align all donor trunks into ``recipe.recipient`` space and fuse on GPU."""
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Align all donors once on GPU and build fused ``(s, z)`` states for all subsets."""
     import torch
 
     donors = list(recipe.donors)
     first_z = np.asarray(donor_payloads[donors[0]]["z"])
     length = int(first_z.shape[0])
     out_dtype = torch.float32 if length <= FP32_MAX_LEN else torch.bfloat16
+    maps_dict = maps_by_donor or {}
 
-    z_al_list: list[Any] = []
-    s_al_list: list[Any] = []
-    entropies: list[Any] = []
-    contacts: list[Any] = []
+    use_sigma = recipe.alignment_mode == "selfkey" and all(
+        "sigma_d" in donor_payloads[d] for d in donors
+    )
+    need_s = MODEL_SPECS[recipe.recipient].c_s is not None
+
+    rec_z_t = None
+    rec_s_t = None
+    if recipe.alignment_mode == "selfkey":
+        rec_p = donor_payloads[recipe.recipient]
+        rec_z_t = torch.from_numpy(np.ascontiguousarray(rec_p["z"])).to(device)
+        rec_s_np = rec_p.get("s")
+        rec_s_t = (
+            None
+            if rec_s_np is None
+            else torch.from_numpy(np.ascontiguousarray(rec_s_np)).to(device)
+        )
+
+    aligned_z: dict[str, Any] = {}
+    aligned_s: dict[str, Any] = {}
+    sigmas: dict[str, Any] = {}
+    entropies: dict[str, Any] = {}
+    contacts: dict[str, Any] = {}
+    global_confs: dict[str, float] = {}
 
     for donor in donors:
         payload = donor_payloads[donor]
@@ -972,53 +1468,160 @@ def prepare_recipient_trunk_torch(
             raise ValueError(
                 f"{donor}: z shape {z_np.shape} != ({length}, {length}, {MODEL_SPECS[donor].c_z})"
             )
-        z_t = torch.from_numpy(np.ascontiguousarray(z_np)).to(device)
+        z_t = (
+            rec_z_t
+            if (donor == recipe.recipient and rec_z_t is not None)
+            else torch.from_numpy(np.ascontiguousarray(z_np)).to(device)
+        )
         s_np = payload.get("s")
         s_t = (
-            None
-            if s_np is None
-            else torch.from_numpy(np.ascontiguousarray(s_np)).to(device)
+            rec_s_t
+            if (donor == recipe.recipient and rec_s_t is not None)
+            else (
+                None
+                if s_np is None
+                else torch.from_numpy(np.ascontiguousarray(s_np)).to(device)
+            )
         )
         h_t = torch.from_numpy(
             np.ascontiguousarray(payload["entropy"], dtype=np.float32)
         ).to(device)
-        cp_t = torch.from_numpy(
-            np.ascontiguousarray(payload["contact_prob"], dtype=np.float32)
-        ).to(device)
-        entropies.append(h_t)
-        contacts.append(cp_t)
+        cp_np = np.ascontiguousarray(payload["contact_prob"], dtype=np.float32)
+        cp_t = torch.from_numpy(cp_np).to(device)
+        entropies[donor] = h_t
+        contacts[donor] = cp_t
+        if use_sigma:
+            sig_np = np.ascontiguousarray(payload["sigma_d"], dtype=np.float32)
+            sigmas[donor] = torch.from_numpy(sig_np).to(device)
+            global_confs[donor] = compute_global_interface_sharpness_np(
+                sig_np, cp_np, chain_ids=chain_ids
+            )
 
-        z_al, s_al = align_trunk_torch(
-            donor=donor,
-            recipient=recipe.recipient,
-            z=z_t,
-            s=s_t,
-            maps=maps_by_donor.get(donor),
-            out_dtype=out_dtype,
-        )
-        z_al_list.append(z_al)
-        s_al_list.append(s_al)
-        del z_t, s_t
+        if donor == recipe.recipient:
+            aligned_z[donor] = z_t.to(dtype=out_dtype)
+            aligned_s[donor] = s_t.float() if (need_s and s_t is not None) else None
+        elif recipe.alignment_mode == "selfkey":
+            z_al, s_al = fit_selfkey_align_torch(
+                z_t,
+                rec_z_t,
+                s_t if need_s else None,
+                rec_s_t if need_s else None,
+                out_dtype=out_dtype,
+            )
+            aligned_z[donor] = z_al
+            aligned_s[donor] = s_al
+        else:
+            z_al, s_al = align_trunk_torch(
+                donor=donor,
+                recipient=recipe.recipient,
+                z=z_t,
+                s=s_t,
+                maps=maps_dict.get(donor),
+                out_dtype=out_dtype,
+            )
+            aligned_z[donor] = z_al
+            aligned_s[donor] = s_al
+        if donor != recipe.recipient:
+            del z_t, s_t
 
-    z_fused, s_fused, pair_w, res_w = precision_fuse_torch(
-        z_list=z_al_list,
-        s_list=s_al_list,
-        entropies=entropies,
-        contact_probs=contacts,
-        temperature=recipe.temperature,
+    del rec_z_t, rec_s_t
+    subsets = (
+        enumerate_donor_subsets(donors)
+        if recipe.model_dropout
+        else [("all", tuple(donors))]
     )
+
+    subset_states: list[dict[str, Any]] = []
+    full_pair_w = None
+    full_res_w = None
+    for sub_tag, sub_donors in subsets:
+        if use_sigma:
+            z_f, s_f, pw, rw = gated_sigma_fuse_torch(
+                z_list=[aligned_z[d] for d in sub_donors],
+                s_list=[aligned_s[d] for d in sub_donors],
+                sigmas=[sigmas[d] for d in sub_donors],
+                contact_probs=[contacts[d] for d in sub_donors],
+                global_confs=[global_confs[d] for d in sub_donors],
+                tau_sigma=recipe.tau_sigma,
+                tau_global=recipe.tau_global,
+            )
+        else:
+            z_f, s_f, pw, rw = precision_fuse_torch(
+                z_list=[aligned_z[d] for d in sub_donors],
+                s_list=[aligned_s[d] for d in sub_donors],
+                entropies=[entropies[d] for d in sub_donors],
+                contact_probs=[contacts[d] for d in sub_donors],
+                temperature=recipe.temperature,
+            )
+        if full_pair_w is None:
+            full_pair_w = pw
+            full_res_w = rw
+        rc_sub = 0 if sub_donors == (recipe.recipient,) else recipe.recycle_cleanup
+        subset_states.append(
+            {
+                "subset": sub_tag,
+                "donors": list(sub_donors),
+                "s": s_f,
+                "z": z_f,
+                "recycle_cleanup": rc_sub,
+            }
+        )
+
+    assert full_pair_w is not None and full_res_w is not None
     diagnostics = {
         "recipe": recipe.name,
+        "alignment_mode": recipe.alignment_mode,
+        "model_dropout": recipe.model_dropout,
+        "subsets": [entry["subset"] for entry in subset_states],
         "donors": donors,
         "recipient": recipe.recipient,
         "length": length,
+        "use_sigma_d": use_sigma,
+        "tau_sigma": recipe.tau_sigma,
+        "tau_global": recipe.tau_global,
         "temperature": recipe.temperature,
         "recycle_cleanup": recipe.recycle_cleanup,
-        "mean_entropy": {d: float(entropies[i].mean()) for i, d in enumerate(donors)},
-        "mean_pair_weight": {d: float(pair_w[i].mean()) for i, d in enumerate(donors)},
-        "mean_s_weight": {d: float(res_w[i].mean()) for i, d in enumerate(donors)},
+        "global_interface_sharpness": global_confs,
+        "mean_entropy": {d: float(entropies[d].mean()) for d in donors},
+        "mean_pair_weight": {
+            d: float(full_pair_w[i].mean()) for i, d in enumerate(donors)
+        },
+        "mean_s_weight": {d: float(full_res_w[i].mean()) for i, d in enumerate(donors)},
     }
-    return s_fused, z_fused, diagnostics
+    return subset_states, diagnostics
+
+
+def prepare_recipient_trunk_torch(
+    *,
+    recipe: PlatofoldRecipe,
+    donor_payloads: Mapping[str, Mapping[str, Any]],
+    maps_by_donor: Mapping[str, Mapping[str, Any] | None] | None = None,
+    chain_ids: np.ndarray | None = None,
+    device: Any,
+) -> tuple[Any, Any, dict[str, Any]]:
+    """Align all donor trunks into ``recipe.recipient`` space and fuse on GPU."""
+    single_recipe = resolve_recipe(
+        recipe.name,
+        recipient=recipe.recipient,
+        donors=recipe.donors,
+        alignment_mode=recipe.alignment_mode,
+        model_dropout=False,
+        temperature=recipe.temperature,
+        tau_sigma=recipe.tau_sigma,
+        tau_global=recipe.tau_global,
+        recycle_cleanup=recipe.recycle_cleanup,
+        num_samples=recipe.num_samples,
+        num_steps=recipe.num_steps,
+    )
+    subsets, diagnostics = prepare_recipient_subsets_torch(
+        recipe=single_recipe,
+        donor_payloads=donor_payloads,
+        maps_by_donor=maps_by_donor,
+        chain_ids=chain_ids,
+        device=device,
+    )
+    first = subsets[0]
+    return first["s"], first["z"], diagnostics
 
 
 def _param_dtype(module: Any, fallback: Any) -> Any:

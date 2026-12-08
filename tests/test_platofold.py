@@ -24,6 +24,11 @@ from backends.platofold_fusion import (
     align_trunk_np,
     compute_distogram_bin_centers,
     compute_distogram_entropy_np,
+    compute_distogram_physical_stats_np,
+    compute_global_interface_sharpness_np,
+    enumerate_donor_subsets,
+    fit_selfkey_align_np,
+    gated_sigma_fuse_np,
     load_alignment_file,
     load_distogram_head_np,
     make_distogram_head_np,
@@ -91,7 +96,7 @@ def test_standalone_platofold_fusion_loads_on_its_own():
     sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
-        assert module.DEFAULT_PLATOFOLD_RECIPE == "platofold_4m_ptx"
+        assert module.DEFAULT_PLATOFOLD_RECIPE == "platofold_3m_ptx"
     finally:
         sys.modules.pop(spec.name, None)
 
@@ -337,7 +342,7 @@ def test_numpy_and_torch_fusion_parity_when_torch_installed():
         temperature=0.15,
     )
 
-    recipe = resolve_recipe("platofold_2m_mol1")
+    recipe = resolve_recipe("platofold_2m_mol1", alignment_mode="saved", model_dropout=False)
     s_f_t, z_f_t, diag = prepare_recipient_trunk_torch(
         recipe=recipe,
         donor_payloads={
@@ -420,26 +425,36 @@ def test_rank_samples_by_consensus_prefers_agreeing_cluster():
 
 def test_recipes_and_required_alignment_files():
     default = resolve_recipe()
-    assert default.name == DEFAULT_PLATOFOLD_RECIPE == "platofold_4m_ptx"
+    assert default.name == DEFAULT_PLATOFOLD_RECIPE == "platofold_3m_ptx"
     assert default.recipient == "protenix2"
-    assert default.donors == ("mol1", "protenix2", "opendde2", "esmfold2")
+    assert default.donors == ("mol1", "protenix2", "opendde2")
+    assert default.alignment_mode == "selfkey"
+    assert default.model_dropout is True
     assert default.recycle_cleanup == 1
-    assert default.temperature == pytest.approx(0.15)
-    assert default.num_samples == 6
-    assert required_alignment_files(default) == [
-        "alignments/mol1_to_protenix2_ridge.npz",
-        "alignments/opendde2_to_protenix2_ridge.npz",
-        "alignments/esmfold2_to_protenix2_ridge.npz",
-    ]
+    assert default.num_samples == 1
+    assert default.consensus_weight == pytest.approx(0.5)
+    assert default.confidence_weight == pytest.approx(0.5)
+    assert required_alignment_files(default) == []
+
+    subsets_3m = enumerate_donor_subsets(default.donors)
+    assert len(subsets_3m) == 7
+    assert subsets_3m[0] == ("mpo", ("mol1", "protenix2", "opendde2"))
+    assert ("p", ("protenix2",)) in subsets_3m
 
     for name in PLATOFOLD_RECIPES:
         recipe = resolve_recipe(name)
         for rel in required_alignment_files(recipe):
             assert rel in PLATOFOLD_MAP_SHA256
 
-    m3 = resolve_recipe("platofold_3m_ptx")
-    assert "esmfold2" not in m3.donors
-    m2_mol1 = resolve_recipe("platofold_2m_ptx", recipient="mol1")
+    legacy = resolve_recipe("platofold_4m_ptx")
+    assert legacy.alignment_mode == "saved"
+    assert required_alignment_files(legacy) == [
+        "alignments/mol1_to_protenix2_ridge.npz",
+        "alignments/opendde2_to_protenix2_ridge.npz",
+        "alignments/esmfold2_to_protenix2_ridge.npz",
+    ]
+
+    m2_mol1 = resolve_recipe("platofold_2m_ptx", recipient="mol1", alignment_mode="saved")
     assert m2_mol1.recipient == "mol1"
     assert required_alignment_files(m2_mol1) == [
         "alignments/protenix2_to_mol1_ridge.npz"
@@ -448,24 +463,177 @@ def test_recipes_and_required_alignment_files():
     with pytest.raises(ValueError, match="Unknown Platofold recipe"):
         resolve_recipe("nonexistent_recipe")
     with pytest.raises(ValueError, match="Unsupported Platofold recipient"):
-        resolve_recipe("platofold_4m_ptx", recipient="esmfold2")
+        resolve_recipe("platofold_3m_ptx", recipient="esmfold2")
     with pytest.raises(ValueError, match="Duplicate donors"):
         resolve_recipe("platofold_2m_ptx", donors=("mol1", "mol1"))
     with pytest.raises(ValueError, match="temperature"):
-        resolve_recipe("platofold_4m_ptx", temperature=0.0)
+        resolve_recipe("platofold_3m_ptx", temperature=0.0)
+
+
+def test_selfkey_alignment_physical_sigma_and_model_dropout(tmp_path):
+    rng = np.random.default_rng(123)
+    length, d_src, d_dst, ds = 12, 16, 12, 8
+    z_src = rng.normal(size=(length, length, d_src)).astype(np.float32)
+    s_src = rng.normal(size=(length, ds)).astype(np.float32)
+    true_w = rng.normal(scale=0.3, size=(d_src, d_dst)).astype(np.float32)
+    true_b = rng.normal(size=(d_dst,)).astype(np.float32)
+    z_dst = z_src @ true_w + true_b
+    true_ws = rng.normal(scale=0.3, size=(ds, ds)).astype(np.float32)
+    s_dst = s_src @ true_ws + 0.5
+
+    z_al, s_al = fit_selfkey_align_np(z_src, z_dst, s_src, s_dst)
+    assert z_al.shape == z_dst.shape
+    assert s_al is not None and s_al.shape == s_dst.shape
+    cos_z = float(
+        np.dot(z_al.ravel(), z_dst.ravel())
+        / (np.linalg.norm(z_al) * np.linalg.norm(z_dst))
+    )
+    assert cos_z > 0.99
+
+    # Physical sigma_d + global interface gate must favor sharp confident donor.
+    sig_sharp = np.full((length, length), 1.0, dtype=np.float32)
+    sig_fuzzy = np.full((length, length), 6.0, dtype=np.float32)
+    cp_sharp = np.full((length, length), 0.9, dtype=np.float32)
+    cp_fuzzy = np.full((length, length), 0.1, dtype=np.float32)
+    chains = np.array([0] * 6 + [1] * 6)
+    g_sharp = compute_global_interface_sharpness_np(sig_sharp, cp_sharp, chain_ids=chains)
+    g_fuzzy = compute_global_interface_sharpness_np(sig_fuzzy, cp_fuzzy, chain_ids=chains)
+    assert g_sharp > g_fuzzy + 0.4
+
+    # Verify PyTorch parity for on-the-fly alignment, physical sigma_d, and 7-subset fusion.
+    torch = pytest.importorskip("torch")
+    from backends.platofold_fusion import (
+        compute_distogram_physical_stats_torch,
+        fit_selfkey_align_torch,
+        gated_sigma_fuse_torch,
+        prepare_recipient_subsets_torch,
+    )
+
+    z_al_t, s_al_t = fit_selfkey_align_torch(
+        torch.from_numpy(z_src),
+        torch.from_numpy(z_dst),
+        torch.from_numpy(s_src),
+        torch.from_numpy(s_dst),
+        out_dtype=torch.float32,
+    )
+    np.testing.assert_allclose(z_al_t.numpy(), z_al, rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(s_al_t.numpy(), s_al, rtol=1e-4, atol=1e-4)
+
+    z0 = np.ones((length, length, 4), dtype=np.float32)
+    z1 = np.full((length, length, 4), 5.0, dtype=np.float32)
+    zf, _, pw, _ = gated_sigma_fuse_np(
+        z_list=[z0, z1],
+        s_list=[None, None],
+        sigmas=[sig_sharp, sig_fuzzy],
+        contact_probs=[cp_sharp, cp_fuzzy],
+        global_confs=[g_sharp, g_fuzzy],
+    )
+    zf_t, _, pw_t, _ = gated_sigma_fuse_torch(
+        z_list=[torch.from_numpy(z0), torch.from_numpy(z1)],
+        s_list=[None, None],
+        sigmas=[torch.from_numpy(sig_sharp), torch.from_numpy(sig_fuzzy)],
+        contact_probs=[torch.from_numpy(cp_sharp), torch.from_numpy(cp_fuzzy)],
+        global_confs=[g_sharp, g_fuzzy],
+    )
+    np.testing.assert_allclose(zf_t.numpy(), zf, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(pw_t.numpy(), pw, rtol=1e-5, atol=1e-5)
+    assert float(pw[0].mean()) > 0.99
+    assert float(zf.mean()) < 1.05
+
+    # Physical sigma_d on 64-bin vs 96-bin peaked at bin 0 stays small and matches Torch.
+    for mk in ("protenix2", "opendde2"):
+        spec = DISTOGRAM_HEAD_SPECS[mk]
+        bias = np.full((spec["n_bins"],), -20.0, dtype=np.float32)
+        bias[0] = 20.0
+        head = make_distogram_head_np(
+            mk, np.zeros((spec["n_bins"], spec["c_z"]), dtype=np.float32), bias
+        )
+        head_t = {
+            "weight": torch.from_numpy(head["weight"]),
+            "bias": torch.from_numpy(head["bias"]),
+            "sym_mode": head["sym_mode"],
+            "bin_centers": torch.from_numpy(head["bin_centers"]),
+            "contact_mask": torch.from_numpy(head["contact_mask"]),
+        }
+        z_zero = np.zeros((4, 4, spec["c_z"]), dtype=np.float32)
+        sd, cp, ent = compute_distogram_physical_stats_np(z_zero, head)
+        sd_t, cp_t, ent_t = compute_distogram_physical_stats_torch(
+            torch.from_numpy(z_zero), head_t
+        )
+        np.testing.assert_allclose(sd_t.numpy(), sd, atol=1e-5)
+        np.testing.assert_allclose(cp_t.numpy(), cp, atol=1e-5)
+        np.testing.assert_allclose(ent_t.numpy(), ent, atol=1e-5)
+        assert float(sd.max()) < 0.05
+        assert float(cp.min()) > 0.99
+        assert float(ent.max()) < 0.01
+
+    # End-to-end 7-subset preparation for default platofold_3m_ptx recipe (no saved maps).
+    rec_def = resolve_recipe()
+    payloads = {
+        "mol1": {
+            "z": rng.normal(size=(6, 6, 448)).astype(np.float32),
+            "s": rng.normal(size=(6, 384)).astype(np.float32),
+            "sigma_d": rng.uniform(1.0, 5.0, size=(6, 6)).astype(np.float32),
+            "entropy": rng.uniform(0.1, 0.9, size=(6, 6)).astype(np.float32),
+            "contact_prob": rng.uniform(0.0, 1.0, size=(6, 6)).astype(np.float32),
+        },
+        "protenix2": {
+            "z": rng.normal(size=(6, 6, 256)).astype(np.float32),
+            "s": rng.normal(size=(6, 384)).astype(np.float32),
+            "sigma_d": rng.uniform(1.0, 5.0, size=(6, 6)).astype(np.float32),
+            "entropy": rng.uniform(0.1, 0.9, size=(6, 6)).astype(np.float32),
+            "contact_prob": rng.uniform(0.0, 1.0, size=(6, 6)).astype(np.float32),
+        },
+        "opendde2": {
+            "z": rng.normal(size=(6, 6, 512)).astype(np.float32),
+            "s": rng.normal(size=(6, 512)).astype(np.float32),
+            "sigma_d": rng.uniform(1.0, 5.0, size=(6, 6)).astype(np.float32),
+            "entropy": rng.uniform(0.1, 0.9, size=(6, 6)).astype(np.float32),
+            "contact_prob": rng.uniform(0.0, 1.0, size=(6, 6)).astype(np.float32),
+        },
+    }
+    sub_states, sub_diag = prepare_recipient_subsets_torch(
+        recipe=rec_def,
+        donor_payloads=payloads,
+        maps_by_donor=None,
+        chain_ids=np.array([0, 0, 0, 1, 1, 1]),
+        device=torch.device("cpu"),
+    )
+    assert len(sub_states) == 7
+    assert sub_diag["alignment_mode"] == "selfkey"
+    assert sub_diag["use_sigma_d"] is True
+    for st in sub_states:
+        assert st["z"].shape == (6, 6, 256)
+        assert st["s"].shape == (6, 384)
+        assert st["recycle_cleanup"] == (0 if st["donors"] == ["protenix2"] else 1)
+
+    # Stage subset dump preserves UUID confidence_arrays filenames while reindexing samples.
+    src_sub = tmp_path / "sub_2"
+    dst_out = tmp_path / "out"
+    (src_sub / "preds").mkdir(parents=True)
+    (src_sub / "preds" / "job_sample_0.cif").write_text("cif2")
+    (src_sub / "preds" / "job_summary_confidence_sample_0.json").write_text("{}")
+    (src_sub / "deadbeef_sample_0_confidence_arrays.npz").write_bytes(b"npz")
+    next_off = platofold_backend._stage_subset_dump(src_sub, dst_out, sample_offset=2)
+    assert next_off == 3
+    assert (dst_out / "preds" / "job_sample_2.cif").read_text() == "cif2"
+    assert (dst_out / "preds" / "job_summary_confidence_sample_2.json").is_file()
+    assert (dst_out / "deadbeef_sample_0_confidence_arrays.npz").is_file()
 
 
 def test_cache_keys_version_recipe_maps_and_flags(monkeypatch):
     base = {"input_str": ">A\nMKVLWA\n>B\nGIVEQC\n", "use_msa": True}
     k_default = get_cache_key("platofold", base)
-    k_mol1 = get_cache_key("platofold", {**base, "recipe": "platofold_4m_mol1"})
-    k_m3 = get_cache_key("platofold", {**base, "recipe": "platofold_3m_ptx"})
+    k_single = get_cache_key("platofold", {**base, "recipe": "platofold_3m_single_ptx"})
+    k_mol1 = get_cache_key("platofold", {**base, "recipe": "platofold_3m_mol1"})
+    k_legacy = get_cache_key("platofold", {**base, "recipe": "platofold_4m_ptx"})
     k_no_msa = get_cache_key("platofold", {**base, "use_msa": False})
     k_no_arr = get_cache_key("platofold", {**base, "download_confidence_data": False})
-    assert len({k_default, k_mol1, k_m3, k_no_msa, k_no_arr}) == 5
+    assert len({k_default, k_single, k_mol1, k_legacy, k_no_msa, k_no_arr}) == 6
 
     monkeypatch.setattr(platofold_backend, "PLATOFOLD_MAPS_REVISION", "v2-test-rev")
-    assert get_cache_key("platofold", base) != k_default
+    assert get_cache_key("platofold", {**base, "recipe": "platofold_4m_ptx"}) != k_legacy
+    assert get_cache_key("platofold", base) == k_default
 
     assert get_cache_key("protenix2", base) != get_cache_key(
         "protenix2", {**base, "use_msa": False}

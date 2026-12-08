@@ -118,8 +118,8 @@ class FoldingApp:
 FOLDING_APPS: dict[str, FoldingApp] = {
     "opendde": FoldingApp("OpenDDE", "opendde", "OpenDDE v1", "normalized_fasta"),
     "mol1": FoldingApp("Mol-1", "mol1", "Mol-1 base", "normalized_fasta"),
-    "protenix2": FoldingApp("Protenix-v2", "protenix2", "Protenix-v2 (Apache 2.0)", "normalized_fasta"),
-    "platofold": FoldingApp("Platofold", "platofold", "Platofold multi-trunk latent fusion", "normalized_fasta"),
+    "protenix2": FoldingApp("Protenix-v2", "protenix2", "Protenix-v2", "normalized_fasta"),
+    "platofold": FoldingApp("Platofold", "platofold", "Platofold multi-trunk fusion + Model Dropout", "normalized_fasta"),
     "alphafold2": FoldingApp("AlphaFold2", "alphafold2", "AlphaFold2/ColabFold", "af2_fasta"),
     "esmfold2": FoldingApp("ESMFold 2", "esmfold2", "ESMFold 2 (Biohub, single-sequence)", "esmfold2_fasta"),
 }
@@ -319,10 +319,16 @@ def platofold_cache_key(params: dict[str, Any]) -> str:
         "recipe": recipe.name,
         "donors": list(recipe.donors),
         "recipient": recipe.recipient,
+        "alignment_mode": recipe.alignment_mode,
+        "model_dropout": recipe.model_dropout,
         "temperature": recipe.temperature,
+        "tau_sigma": recipe.tau_sigma,
+        "tau_global": recipe.tau_global,
         "recycle_cleanup": recipe.recycle_cleanup,
         "selection": recipe.selection,
-        "maps_revision": PLATOFOLD_MAPS_REVISION,
+        "maps_revision": (
+            PLATOFOLD_MAPS_REVISION if recipe.alignment_mode == "saved" else "selfkey-v1"
+        ),
         "donor_pins": {d: donor_pins[d] for d in recipe.donors},
         "recipient_pin": donor_pins[recipe.recipient],
         "input": params.get("input_str", ""),

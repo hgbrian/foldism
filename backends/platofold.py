@@ -4,11 +4,10 @@
 # ///
 """Platofold multi-trunk latent-fusion backend on Modal.
 
-Runs donor Pairformer/Parcae trunks in parallel on L40S, aligns them via
-closed-form linear ridge maps (~2 MB each), fuses pair/single representations
-with per-pair distogram inverse-entropy precision weighting (tau = 0.15), and
-decodes through one MSA-free Pairformer recycle + diffusion in Protenix-v2
-(default, ~3x faster diffusion) or Mol-1 (optional, +1/75 DockQ at ~1.8x longer wall-clock).
+Runs donor Pairformer trunks (Mol-1, Protenix-v2, OpenDDE-v2) in parallel on L40S,
+fits a training-free linear alignment directly on the current protein (<4 ms, no
+saved alignment maps), weights donors by physical distance spread (A) and interface
+sharpness, and decodes all 7 Model-Dropout subsets through one Protenix-v2 decoder.
 """
 
 from __future__ import annotations
@@ -140,7 +139,11 @@ def resolve_platofold_recipe_from_params(params: dict[str, Any]) -> PlatofoldRec
         recipe_name,
         recipient=params.get("recipient"),
         donors=params.get("donors"),
+        alignment_mode=params.get("alignment_mode"),
+        model_dropout=params.get("model_dropout"),
         temperature=params.get("temperature"),
+        tau_sigma=params.get("tau_sigma"),
+        tau_global=params.get("tau_global"),
         recycle_cleanup=params.get("recycle_cleanup"),
         num_samples=params.get("num_samples"),
         num_steps=params.get("num_steps"),
@@ -150,6 +153,7 @@ def resolve_platofold_recipe_from_params(params: dict[str, Any]) -> PlatofoldRec
 def _annotate_consensus_scores(
     output_dir: Path,
     recipe: PlatofoldRecipe,
+    subset_by_sample: dict[int, str] | None = None,
 ) -> None:
     """Write ``foldism_consensus_score`` into every sample confidence summary."""
     if "/opt/foldism" not in sys.path:
@@ -167,8 +171,9 @@ def _annotate_consensus_scores(
     ca_list = []
     chain_ids = None
     self_confs: list[float] = []
-    parsed: list[tuple[Path, dict[str, Any]]] = []
+    parsed: list[tuple[int, Path, dict[str, Any]]] = []
     for path in summaries:
+        sample_idx = int(path.name.split("summary_confidence_sample_")[1].split(".")[0])
         summary = json.loads(path.read_text())
         cif = path.with_name(path.name.replace("_summary_confidence", "")).with_suffix(
             ".cif"
@@ -178,21 +183,60 @@ def _annotate_consensus_scores(
         if chain_ids is None:
             chain_ids = chains
         self_confs.append(float(summary.get("ranking_score") or 0.0))
-        parsed.append((path, summary))
+        parsed.append((sample_idx, path, summary))
 
     consensus_scores = rank_samples_by_consensus(
         ca_list,
         chain_ids=chain_ids,
         self_confidences=self_confs,
-        consensus_weight=1.0,
-        confidence_weight=0.0,
+        consensus_weight=recipe.consensus_weight,
+        confidence_weight=recipe.confidence_weight,
     )
-    for (path, summary), cons_score in zip(parsed, consensus_scores, strict=True):
+    for (sample_idx, path, summary), cons_score in zip(
+        parsed, consensus_scores, strict=True
+    ):
         summary["foldism_consensus_score"] = cons_score
         summary["platofold_recipe"] = recipe.name
         summary["platofold_recipient"] = recipe.recipient
         summary["platofold_donors"] = list(recipe.donors)
+        summary["platofold_alignment_mode"] = recipe.alignment_mode
+        if subset_by_sample and sample_idx in subset_by_sample:
+            summary["platofold_subset"] = subset_by_sample[sample_idx]
         path.write_text(json.dumps(summary))
+
+
+def _stage_subset_dump(
+    src_dir: Path, dst_dir: Path, sample_offset: int
+) -> int:
+    """Move dumped ``sample_k`` files from ``src_dir`` into ``dst_dir`` reindexed from ``sample_offset``.
+
+    UUID-prefixed ``*_confidence_arrays.npz`` files keep their exact filenames so
+    ``summary["confidence_arrays_file"]`` references remain intact.
+    """
+    import re
+
+    sample_pat = re.compile(r"(_sample_)(\d+)")
+    max_local = -1
+    for path in sorted(src_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(src_dir)
+        if rel.name.endswith("_confidence_arrays.npz"):
+            target = dst_dir / rel
+        else:
+            match = sample_pat.search(rel.name)
+            if match is not None:
+                local_idx = int(match.group(2))
+                max_local = max(max_local, local_idx)
+                new_name = sample_pat.sub(
+                    rf"\g<1>{sample_offset + local_idx}", rel.name, count=1
+                )
+                target = dst_dir / rel.with_name(new_name)
+            else:
+                target = dst_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        path.replace(target)
+    return sample_offset + max_local + 1 if max_local >= 0 else sample_offset
 
 
 def _run_recipient_decode(
@@ -216,7 +260,7 @@ def _run_recipient_decode(
     from platofold_fusion import (
         af3_trunk_decode_hook,
         maps_to_torch,
-        prepare_recipient_trunk_torch,
+        prepare_recipient_subsets_torch,
         unpack_trunk_payload,
     )
 
@@ -235,7 +279,9 @@ def _run_recipient_decode(
     )
     download_arrays = bool(params.get("download_confidence_data", True))
 
-    map_paths = ensure_platofold_maps(recipe)
+    map_paths = (
+        ensure_platofold_maps(recipe) if recipe.alignment_mode == "saved" else {}
+    )
 
     # Spawn all non-recipient donor trunks in parallel before running our own trunk.
     remote_donors = [d for d in recipe.donors if d != recipient]
@@ -345,6 +391,8 @@ def _run_recipient_decode(
                 "platofold",
             )
 
+        import numpy as np
+
         device = torch.device("cuda")
         maps_torch: dict[str, dict[str, Any] | None] = {recipient: None}
         for donor, map_path in map_paths.items():
@@ -358,52 +406,88 @@ def _run_recipient_decode(
             )
             maps_torch[donor] = maps_to_torch(parsed, donor, recipient, device)
 
-        s_fused, z_fused, diagnostics = prepare_recipient_trunk_torch(
+        chain_seqs = extract_chain_sequences(input_str)
+        chain_ids = np.array(
+            [c_idx for c_idx, seq in enumerate(chain_seqs) for _ in seq],
+            dtype=np.int32,
+        )
+        subset_states, diagnostics = prepare_recipient_subsets_torch(
             recipe=recipe,
             donor_payloads=donor_payloads,
             maps_by_donor=maps_torch,
+            chain_ids=chain_ids if len(chain_ids) == n_token else None,
             device=device,
         )
         del donor_payloads, maps_torch
         torch.cuda.empty_cache()
 
-        write_log_line(
-            job_id,
-            "platofold_logs",
-            f"[platofold] Decoding fused trunk in {recipient} (rc={recipe.recycle_cleanup}, "
-            f"samples={recipe.num_samples}, steps={recipe.num_steps})",
-            "platofold",
-        )
-        runner.model.N_cycle = max(1, recipe.recycle_cleanup)
-        seed_everything(seed=seed, deterministic=True)
-        torch.use_deterministic_algorithms(True, warn_only=True)
-        with af3_trunk_decode_hook(
-            runner.model,
-            family=recipient,
-            s_trunk=s_fused,
-            z_trunk=z_fused,
-            recycle_cleanup=recipe.recycle_cleanup,
-        ) as hook_info:
-            prediction = runner.predict(data)
+        total_recycle_s = 0.0
+        subset_by_sample: dict[int, str] = {}
+        sample_offset = 0
+        orig_dump_dir = runner.dumper.base_dump_dir
+        entity_poly_type = {
+            k: v for k, v in data["entity_poly_type"].items() if v != "non-polymer"
+        }
 
-        del s_fused, z_fused
+        for sub_idx, entry in enumerate(subset_states):
+            sub_tag = entry["subset"]
+            sub_rc = int(entry["recycle_cleanup"])
+            write_log_line(
+                job_id,
+                "platofold_logs",
+                f"[platofold] Decoding subset {sub_idx + 1}/{len(subset_states)} "
+                f"({sub_tag}, rc={sub_rc}, samples={recipe.num_samples})",
+                "platofold",
+            )
+            sub_out = root / f"sub_{sub_idx}" if len(subset_states) > 1 else output
+            sub_out.mkdir(parents=True, exist_ok=True)
+            os.environ["FOLDISM_CONFIDENCE_DIR"] = (
+                str(sub_out) if download_arrays else ""
+            )
+            runner.dumper.base_dump_dir = str(sub_out)
+            runner.model.N_cycle = max(1, sub_rc)
+            seed_everything(seed=seed + sub_idx, deterministic=True)
+            torch.use_deterministic_algorithms(True, warn_only=True)
+            with af3_trunk_decode_hook(
+                runner.model,
+                family=recipient,
+                s_trunk=entry["s"],
+                z_trunk=entry["z"],
+                recycle_cleanup=sub_rc,
+            ) as hook_info:
+                prediction = runner.predict(data)
+            total_recycle_s += float(hook_info.get("recycle_seconds", 0.0))
+
+            runner.dumper.dump(
+                dataset_name="",
+                pdb_id=input_name,
+                seed=seed,
+                pred_dict=prediction,
+                atom_array=atom_array,
+                entity_poly_type=entity_poly_type,
+            )
+            if len(subset_states) > 1:
+                next_offset = _stage_subset_dump(sub_out, output, sample_offset)
+                for s_i in range(sample_offset, next_offset):
+                    subset_by_sample[s_i] = sub_tag
+                sample_offset = next_offset
+            else:
+                for s_i in range(recipe.num_samples):
+                    subset_by_sample[s_i] = sub_tag
+            entry["s"] = None
+            entry["z"] = None
+            del prediction
+            torch.cuda.empty_cache()
+
+        runner.dumper.base_dump_dir = orig_dump_dir
+        os.environ["FOLDISM_CONFIDENCE_DIR"] = str(output) if download_arrays else ""
+        del subset_states
         torch.cuda.empty_cache()
 
-        runner.dumper.dump(
-            dataset_name="",
-            pdb_id=input_name,
-            seed=seed,
-            pred_dict=prediction,
-            atom_array=atom_array,
-            entity_poly_type={
-                k: v for k, v in data["entity_poly_type"].items() if v != "non-polymer"
-            },
-        )
+        finalize_native_outputs(output, chain_seqs, active)
+        _annotate_consensus_scores(output, recipe, subset_by_sample=subset_by_sample)
 
-        finalize_native_outputs(output, extract_chain_sequences(input_str), active)
-        _annotate_consensus_scores(output, recipe)
-
-        diagnostics["recycle_seconds"] = round(hook_info.get("recycle_seconds", 0.0), 3)
+        diagnostics["recycle_seconds"] = round(total_recycle_s, 3)
         diagnostics["total_seconds"] = round(time.monotonic() - t0, 3)
         (output / "platofold_diagnostics.json").write_text(
             json.dumps(diagnostics, indent=2)
