@@ -998,3 +998,131 @@ def test_colabfold_cuda_output_adapters_and_actifptm(tmp_path: Path):
         download_confidence_data=True,
     )
     assert cache_supports(af2_out, True, True)
+
+
+def test_colabfold_cuda_monomer_ranking_and_ef2_plddt_scale(tmp_path: Path):
+    """Monomers must set iptm=None and ranking_score=ptm; EF2 must normalize 0-100 uniformly."""
+    from backends.colabfold_cuda import (
+        adapt_af3_sample,
+        adapt_ef2_sample,
+        pdb_to_mmcif_text,
+    )
+    from backends.confidence import cache_supports
+
+    pdb_text = (
+        "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.80           C\n"
+        "ATOM      2  CA  GLY A   2       3.800   0.000   0.000  1.00 92.00           C\n"
+        "END\n"
+    )
+    raw_pdb = tmp_path / "mono.pdb"
+    raw_pdb.write_text(pdb_text)
+    raw_cif = tmp_path / "mono.cif"
+    raw_cif.write_text(pdb_to_mmcif_text(raw_pdb))
+
+    pae = np.full((2, 2), 1.5, dtype=np.float32)
+    contacts = np.full((2, 2), 0.9, dtype=np.float32)
+    pae_logits = np.zeros((2, 2, 64), dtype=np.float32)
+    pae_logits[:, :, 2] = 5.0
+    pae_npy = tmp_path / "mono_pae_logits.npy"
+    np.save(pae_npy, pae_logits)
+
+    conf_json = tmp_path / "mono_confidences.json"
+    conf_json.write_text(
+        json.dumps(
+            {
+                "pae": pae.tolist(),
+                "contact_probs": contacts.tolist(),
+                "token_plddts": [0.8, 92.0],
+                "token_chain_ids": ["A", "A"],
+                "token_res_ids": [1, 2],
+            }
+        )
+    )
+    summ_json = tmp_path / "mono_summary_confidences.json"
+    summ_json.write_text(
+        json.dumps(
+            {
+                "ptm": 0.97,
+                "iptm": 0.0,
+                "chain_pair_iptm": [[0.97]],
+                "mean_plddt": 46.4,
+                "ranking_score": 0.19,
+                "has_clash": 0.0,
+                "fraction_disordered": 0.0,
+            }
+        )
+    )
+
+    af3_out = tmp_path / "af3_mono"
+    adapt_af3_sample(
+        src_cif=raw_cif,
+        src_conf_json=conf_json,
+        src_summary_json=summ_json,
+        src_pae_logits_npy=pae_npy,
+        out_dir=af3_out,
+        input_name="mono",
+        sample_idx=0,
+        expected_sequences=["AG"],
+        calculate_actifptm=True,
+        download_confidence_data=True,
+    )
+    assert cache_supports(af3_out, True, True)
+    af3_sum = json.loads((af3_out / "mono_summary_confidence_sample_0.json").read_text())
+    assert af3_sum["iptm"] is None
+    assert af3_sum["ranking_score"] == pytest.approx(0.97)
+    assert af3_sum["interface_confidence"]["pairs"] == []
+
+    # Clash penalty is preserved on monomers
+    clash_sum = tmp_path / "mono_clash_summary.json"
+    clash_sum.write_text(
+        json.dumps(
+            {
+                "ptm": 0.97,
+                "iptm": 0.0,
+                "mean_plddt": 90.0,
+                "ranking_score": -99.81,
+                "has_clash": 1.0,
+            }
+        )
+    )
+    af3_clash = tmp_path / "af3_clash"
+    adapt_af3_sample(
+        src_cif=raw_cif,
+        src_conf_json=conf_json,
+        src_summary_json=clash_sum,
+        src_pae_logits_npy=pae_npy,
+        out_dir=af3_clash,
+        input_name="mono",
+        sample_idx=0,
+        expected_sequences=["AG"],
+        calculate_actifptm=False,
+        download_confidence_data=False,
+    )
+    clash_out = json.loads(
+        (af3_clash / "mono_summary_confidence_sample_0.json").read_text()
+    )
+    assert clash_out["iptm"] is None
+    assert clash_out["ranking_score"] == pytest.approx(-99.03)
+
+    # EF2 must divide all tokens by 100 when sample is on 0-100 scale (even tokens <= 1.0)
+    ef2_out = tmp_path / "ef2_mono"
+    adapt_ef2_sample(
+        src_pdb=raw_pdb,
+        src_conf_json=conf_json,
+        src_summary_json=summ_json,
+        src_pae_logits_npy=pae_npy,
+        out_dir=ef2_out,
+        input_name="mono",
+        sample_idx=0,
+        expected_sequences=["AG"],
+        calculate_actifptm=True,
+        download_confidence_data=True,
+    )
+    ef2_sc = json.loads((ef2_out / "mono_sample_0_scores.json").read_text())
+    assert ef2_sc["plddt"] == pytest.approx(0.464)
+    assert ef2_sc["plddt_per_token"] == pytest.approx([0.008, 0.92])
+    with np.load(ef2_out / ef2_sc["confidence_arrays_file"]) as npz:
+        assert npz["pae_logits"].shape == (2, 2, 64)
+        assert npz["contact_probs"].shape == (2, 2)
+        assert npz["chain_ids"].shape == (2,)
+

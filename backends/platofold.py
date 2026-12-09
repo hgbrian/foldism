@@ -410,11 +410,14 @@ def platofold_predict(
                     else:
                         s_base = Path(f"{stem}_sample{s_i}")
                         s_cif = Path(f"{s_base}.cif")
+                    src_conf = Path(f"{s_base}_confidences.json")
+                    src_sum = Path(f"{s_base}_summary_confidences.json")
+                    src_logits = Path(f"{s_base}_pae_logits.npy")
                     adapt_af3_sample(
                         src_cif=s_cif,
-                        src_conf_json=Path(f"{s_base}_confidences.json"),
-                        src_summary_json=Path(f"{s_base}_summary_confidences.json"),
-                        src_pae_logits_npy=Path(f"{s_base}_pae_logits.npy"),
+                        src_conf_json=src_conf,
+                        src_summary_json=src_sum,
+                        src_pae_logits_npy=src_logits,
                         out_dir=out_dir,
                         input_name=input_name,
                         sample_idx=sample_offset,
@@ -422,8 +425,16 @@ def platofold_predict(
                         calculate_actifptm=active,
                         download_confidence_data=download_arrays,
                     )
+                    # Free raw per-subset outputs from /dev/shm immediately to keep peak usage bounded
+                    for p_rm in (s_cif, src_conf, src_sum, src_logits):
+                        if p_rm.exists():
+                            p_rm.unlink()
                     subset_by_sample[sample_offset] = sub_tag
                     sample_offset += 1
+
+        # Release large donor/aligned trunk tensors before final caching and return
+        trunks.clear()
+        aligned.clear()
 
         commit_unpacked_weights_if_changed(before_raw)
         _annotate_consensus_scores(out_dir, recipe, subset_by_sample)

@@ -465,7 +465,7 @@ def adapt_af3_sample(
         if download_confidence_data:
             arrays_name = f"{input_name}_sample_{sample_idx}_confidence_arrays.npz"
             arrays_path = out_dir / arrays_name
-            np.savez_compressed(
+            np.savez(
                 arrays_path,
                 pae_logits=pae_logits,
                 pae_bin_centers=centers,
@@ -483,6 +483,15 @@ def adapt_af3_sample(
     # Mirror Protenix/Mol-1/OpenDDE summary field names expected by foldism.py
     if "mean_plddt" in summary and "plddt" not in summary:
         summary["plddt"] = summary["mean_plddt"]
+    # cf-af3 writes iptm=0.0 and ranking_score=0.2*ptm for single-chain monomers;
+    # normalize monomer summaries to iptm=None and ranking_score=ptm (minus clash penalty).
+    if len(sequences) == 1:
+        summary["iptm"] = None
+        if summary.get("ptm") is not None:
+            has_clash = bool(summary.get("has_clash", False))
+            summary["ranking_score"] = round(
+                float(summary["ptm"]) - (100.0 if has_clash else 0.0), 4
+            )
     summary["interface_confidence"] = calculate(
         pae,
         ca,
@@ -571,9 +580,15 @@ def adapt_ef2_sample(
     chain_ints, native_ids = _chain_label_to_int(token_chain_ids)
     plddt_raw = [float(v) for v in conf.get("token_plddts", [])]
     # cf-ef2 emits 0-100; Foldism's esmfold2 scores.json uses 0-1 (normalized in foldism.py).
-    plddt_list = [v / 100.0 if v > 1.0 else v for v in plddt_raw]
-    mean_raw = float(summary.get("mean_plddt", (sum(plddt_raw) / len(plddt_raw)) if plddt_raw else 0.0))
-    mean_plddt = mean_raw / 100.0 if mean_raw > 1.0 else mean_raw
+    # Decide scale once per sample so disordered residues <= 1.0 on 0-100 aren't inverted.
+    mean_raw = float(
+        summary.get(
+            "mean_plddt", (sum(plddt_raw) / len(plddt_raw)) if plddt_raw else 0.0
+        )
+    )
+    is_pct_scale = (bool(plddt_raw) and max(plddt_raw) > 1.0) or mean_raw > 1.0
+    plddt_list = [v / 100.0 for v in plddt_raw] if is_pct_scale else plddt_raw
+    mean_plddt = mean_raw / 100.0 if is_pct_scale else mean_raw
 
     active_scores: dict[str, float] | None = None
     outputs: list[tuple[Path, bytes]] = []
@@ -602,7 +617,7 @@ def adapt_ef2_sample(
         if download_confidence_data:
             arrays_name = f"{input_name}_sample_{sample_idx}_confidence_arrays.npz"
             arrays_path = out_dir / arrays_name
-            np.savez_compressed(
+            np.savez(
                 arrays_path,
                 pae_logits=pae_logits,
                 pae_bin_centers=centers,
@@ -766,7 +781,7 @@ def adapt_af2_outputs(
                 }
                 if contact_probs is not None:
                     payload["contact_probs"] = contact_probs
-                np.savez_compressed(arrays_path, **payload)
+                np.savez(arrays_path, **payload)
                 outputs.append((Path(arrays_name), arrays_path.read_bytes()))
 
         native_iptm = summary.get("chain_pair_iptm")
