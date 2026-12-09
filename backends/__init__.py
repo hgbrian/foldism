@@ -1,9 +1,10 @@
 """Backend prediction functions for AlphaFold 2, ESMFold 2, OpenDDE, Mol-1, Protenix-v2, and Platofold.
 
-Each backend downloads models to a persistent Modal Volume (`foldism-models`)
-on first build under per-backend subdirs (e.g. `/models/mol1/`).
-Each backend selects its own GPU: ESMFold 2 and OpenDDE use A100-40GB; Mol-1 and
-AlphaFold 2 use A100-80GB; Protenix-v2 and Platofold use L40S.
+All 6 backends run native C++/CUDA binaries from `sokrypton/colabfold-cuda`
+(`cf-af3`, `cf-ef2`, `cf-af2`) in one lightweight CUDA-only Modal image (zero
+PyTorch, zero JAX) with weights cached on `foldism-models` (`/models/colabfold-cuda`).
+Protenix-v2, Mol-1, OpenDDE, and Platofold run on H100 (faster and cheaper per fold
+than L40S); AlphaFold 2 and ESMFold 2 run on L40S.
 """
 
 from .alphafold2 import alphafold_predict

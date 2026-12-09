@@ -406,33 +406,29 @@ def test_af2_default_trimer_iptm_does_not_calculate_actifptm(monkeypatch):
     assert "pae_matrix_with_logits" not in result
 
 
-def test_af2_unpaired_only_input_keeps_query_rows_for_every_chain(
-    monkeypatch, tmp_path
-):
-    from backends.alphafold2 import _build_af2_queries
+def test_af2_unpaired_only_input_keeps_query_rows_for_every_chain(tmp_path):
+    from backends.colabfold_cuda import prepare_cuda_msas
 
-    captured = {}
-
-    def serialize(unpaired, paired, sequences, cardinality):
-        captured.update(paired=paired, sequences=sequences, cardinality=cardinality)
-        return ">query\n" + "".join(sequences)
-
-    monkeypatch.setitem(
-        sys.modules, "colabfold.input", SimpleNamespace(msa_to_str=serialize)
-    )
     msa = {}
     for sequence in ("AAA", "GGG"):
         directory = tmp_path / sequence
         directory.mkdir()
-        (directory / "merged.a3m").write_text(f">query\n{sequence}\n")
+        (directory / "merged.a3m").write_text(f">101\nXXX\n>hit\n{sequence}\n")
         msa[sequence] = str(directory)
-    _, is_complex = _build_af2_queries(
-        {"unpaired": msa, "paired_dir": None}, "trimer", ["AAA", "GGG", "AAA"]
+    a3m_arg, paired_arg = prepare_cuda_msas(
+        ["AAA", "GGG", "AAA"],
+        {"unpaired": msa, "paired_dir": None},
+        tmp_path / "out_msas",
+        pair_msa=False,
     )
-    assert is_complex
-    assert captured["paired"] == [">101\nAAA\n", ">102\nGGG\n", ">103\nAAA\n"]
-    assert captured["sequences"] == ["AAA", "GGG", "AAA"]
-    assert captured["cardinality"] == [1, 1, 1]
+    assert paired_arg is None
+    assert a3m_arg is not None
+    paths = [Path(p) for p in a3m_arg.split(",")]
+    assert len(paths) == 3
+    for path, expected in zip(paths, ("AAA", "GGG", "AAA"), strict=True):
+        lines = path.read_text().splitlines()
+        assert lines[0] == ">query"
+        assert lines[1] == expected
 
 
 def test_native_arrays_roundtrip_matches_scalar(monkeypatch, tmp_path):
@@ -629,8 +625,10 @@ def test_esmfold2_runtime_changes_cache_key(monkeypatch):
     assert get_cache_key("esmfold2", params) != before
 
 
-def test_ccd_file_comes_from_the_pinned_weights_snapshot():
-    from backends.esmfold2 import ESMFOLD2_CCD_PATH, ESMFOLD2_HF_REVISION
+def test_colabfold_cuda_runtime_commit_is_pinned():
+    from backends.colabfold_cuda import COLABFOLD_CUDA_COMMIT, COLABFOLD_CUDA_RUNTIME
+    from backends.esmfold2 import ESMFOLD2_RUNTIME
 
-    assert ESMFOLD2_HF_REVISION in ESMFOLD2_CCD_PATH
-    assert ESMFOLD2_CCD_PATH.endswith("/ccd.pkl")
+    assert len(COLABFOLD_CUDA_COMMIT) == 40
+    assert COLABFOLD_CUDA_COMMIT[:10] in COLABFOLD_CUDA_RUNTIME
+    assert ESMFOLD2_RUNTIME == COLABFOLD_CUDA_RUNTIME
