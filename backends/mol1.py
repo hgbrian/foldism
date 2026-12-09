@@ -121,6 +121,7 @@ def mol1_predict(
             if path.is_file() and downloadable(path)
         ]
     use_msa = params.get("use_msa", True)
+    pair_msa = bool(params.get("pair_msa", True))
     msa_result = params.get("msa_result") if use_msa else None
     if use_msa and not msa_result:
         raise ValueError("Mol-1 requires shared MSAs when Use MSA is enabled")
@@ -135,6 +136,7 @@ def mol1_predict(
                 params.get("seed", 42),
                 msa_result,
                 root / "msas",
+                pair_msa=pair_msa,
             )
         )
         command = [

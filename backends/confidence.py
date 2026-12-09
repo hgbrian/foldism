@@ -415,7 +415,7 @@ def install_native(module, model: str) -> None:
     vars(wrapped)["foldism_wrapped"] = True
     module.compute_full_data_and_summary = wrapped
     # Update earlier from-import aliases in predictor modules; later imports see wrapped.
-    prefixes = ("mol.", "opendde.", "runner.")
+    prefixes = ("mol.", "opendde.", "protenix.", "runner.")
     for name, loaded in list(sys.modules.items()):
         if name.startswith(prefixes) and loaded is not None:
             namespace = vars(loaded)
@@ -508,13 +508,14 @@ def esm_fold(model, prediction_input, **options):
 def main() -> None:
     """Run the installed predictor CLI with confidence capture installed first."""
     model = sys.argv.pop(1)
-    module_name = (
-        "mol.model.sample_confidence"
-        if model == "mol1"
-        else f"{model}.model.sample_confidence"
-    )
+    module_map = {
+        "mol1": "mol.model.sample_confidence",
+        "protenix2": "protenix.model.sample_confidence",
+    }
+    exec_map = {"mol1": "mol", "protenix2": "protenix"}
+    module_name = module_map.get(model, f"{model}.model.sample_confidence")
     install_native(importlib.import_module(module_name), model)
-    executable = shutil.which("mol" if model == "mol1" else model)
+    executable = shutil.which(exec_map.get(model, model))
     if executable is None:
         raise FileNotFoundError(f"Missing {model} executable")
     sys.argv[0] = executable

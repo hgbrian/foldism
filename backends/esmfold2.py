@@ -8,6 +8,7 @@ Model weights are pulled from HuggingFace (biohub/ESMFold2).
 from __future__ import annotations
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from modal import Image
@@ -19,6 +20,7 @@ from .common import (
     app,
     esmfold2_cache_key,
     fasta_iter,
+    write_esmfold2_paired_a3ms,
     write_log_line,
 )
 
@@ -147,13 +149,19 @@ esmfold2_image = (esmfold2_image
 # =============================================================================
 
 
-def _fasta_to_esmfold2_input(fasta_str: str, msa_result: dict | None = None):
+def _fasta_to_esmfold2_input(
+    fasta_str: str,
+    msa_result: dict | None = None,
+    *,
+    pair_msa: bool = True,
+):
     """Build a StructurePredictionInput from a FASTA string.
 
     Header type tags (`protein|`, `dna|`, `rna|`, `ligand|`) are honored when
     present; otherwise sequences are treated as protein. Ligand sequences are
     interpreted as SMILES. If `msa_result` is provided, each protein chain is
-    given its unpaired MSA (loaded from colabsearch's merged.a3m).
+    given its unpaired MSA (loaded from colabsearch's merged.a3m), plus paired
+    rows tagged with `key=N` when `pair_msa=True` and `pair.a3m` is present.
     """
     from esm.models.esmfold2 import (
         DNAInput,
@@ -167,19 +175,57 @@ def _fasta_to_esmfold2_input(fasta_str: str, msa_result: dict | None = None):
     except ImportError:
         RNAInput = None
 
-    msa_for_seq: dict = {}
+    records = list(fasta_iter(fasta_str))
+    protein_seqs: list[str] = []
+    for seq_id, seq in records:
+        first = seq_id.split("|")[0].lower() if "|" in seq_id else ""
+        if first not in {"ligand", "dna", "rna"}:
+            protein_seqs.append(seq)
+
+    msa_by_prot_idx: dict[int, Any] = {}
     if msa_result and msa_result.get("unpaired"):
         from esm.utils.msa.msa import MSA
 
-        for seq, dir_path in msa_result["unpaired"].items():
-            merged = Path(dir_path) / "merged.a3m"
-            if merged.exists():
-                msa_for_seq[seq] = MSA.from_a3m(str(merged))
-        print(f"[esmfold2] Loaded MSAs for {len(msa_for_seq)} unique protein sequences")
+        unpaired_map = msa_result["unpaired"]
+        paired_dir = msa_result.get("paired_dir") if pair_msa else None
+        pair_path = (
+            Path(paired_dir) / "pair.a3m"
+            if paired_dir and len(protein_seqs) > 1
+            else None
+        )
+        if pair_path is not None and pair_path.is_file():
+            unpaired_paths = [
+                (Path(unpaired_map[seq]) / "merged.a3m")
+                if seq in unpaired_map
+                else None
+                for seq in protein_seqs
+            ]
+            with TemporaryDirectory() as tmp_dir:
+                combined = write_esmfold2_paired_a3ms(
+                    pair_path, unpaired_paths, protein_seqs, Path(tmp_dir)
+                )
+                for p_idx, a3m_path in combined.items():
+                    msa_by_prot_idx[p_idx] = MSA.from_a3m(str(a3m_path))
+            print(
+                f"[esmfold2] Loaded paired+unpaired MSAs for {len(msa_by_prot_idx)} protein chain(s)"
+            )
+        else:
+            loaded_by_seq: dict[str, Any] = {}
+            for p_idx, seq in enumerate(protein_seqs):
+                if seq not in loaded_by_seq and seq in unpaired_map:
+                    merged = Path(unpaired_map[seq]) / "merged.a3m"
+                    if merged.exists():
+                        loaded_by_seq[seq] = MSA.from_a3m(str(merged))
+                if seq in loaded_by_seq:
+                    msa_by_prot_idx[p_idx] = loaded_by_seq[seq]
+            print(
+                f"[esmfold2] Loaded unpaired MSAs for {len(msa_by_prot_idx)} protein chain(s)"
+            )
 
     chain_letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     sequences: list = []
-    for n, (seq_id, seq) in enumerate(fasta_iter(fasta_str)):
+    prot_idx = 0
+    for n, (seq_id, seq) in enumerate(records):
         first = seq_id.split("|")[0].lower() if "|" in seq_id else ""
         cid = chain_letters[n] if n < len(chain_letters) else f"chain_{n}"
         if first == "ligand":
@@ -191,7 +237,10 @@ def _fasta_to_esmfold2_input(fasta_str: str, msa_result: dict | None = None):
                 raise ValueError("RNA inputs not supported by this esm version")
             sequences.append(RNAInput(id=cid, sequence=seq))
         else:
-            sequences.append(ProteinInput(id=cid, sequence=seq, msa=msa_for_seq.get(seq)))
+            sequences.append(
+                ProteinInput(id=cid, sequence=seq, msa=msa_by_prot_idx.get(prot_idx))
+            )
+            prot_idx += 1
 
     return StructurePredictionInput(sequences=sequences)
 
@@ -262,9 +311,10 @@ def esmfold2_predict(params: dict[str, Any], overwrite: bool = False, job_id: st
     print(msg)
     write_log_line(job_id, log_key, msg, "esmfold2")
 
-    spi = _fasta_to_esmfold2_input(input_str, msa_result=msa_result)
+    pair_msa = bool(params.get("pair_msa", True))
+    spi = _fasta_to_esmfold2_input(input_str, msa_result=msa_result, pair_msa=pair_msa)
     n_entities = len(spi.sequences)
-    write_log_line(job_id, log_key, f"[esmfold2] {n_entities} entities, samples={num_samples}, steps={num_steps}, use_msa={use_msa and msa_result is not None}", "esmfold2")
+    write_log_line(job_id, log_key, f"[esmfold2] {n_entities} entities, samples={num_samples}, steps={num_steps}, use_msa={use_msa and msa_result is not None}, pair_msa={pair_msa}", "esmfold2")
 
     t0 = time.time()
     results, captured = esm_fold(

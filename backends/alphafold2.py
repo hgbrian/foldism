@@ -279,7 +279,14 @@ def alphafold_predict(params: dict[str, Any], overwrite: bool = False, job_id: s
                 chain_sequences = extract_chain_sequences(original_fasta)
                 if not chain_sequences:
                     raise RuntimeError("[alphafold2] No protein chains found in input")
-                queries, is_complex = _build_af2_queries(msa_result, jobname, chain_sequences)
+                effective_msa = (
+                    msa_result
+                    if params.get("pair_msa", True)
+                    else {**msa_result, "paired_dir": None}
+                )
+                queries, is_complex = _build_af2_queries(
+                    effective_msa, jobname, chain_sequences
+                )
             else:
                 fasta_path = Path(in_dir) / input_name
                 fasta_path.write_text(input_str)

@@ -264,7 +264,9 @@ def _fetch_paired(sequences: list[str], use_env: bool, cache_dir: Path) -> str:
 
 
 @app.function(image=colabsearch_image, timeout=30 * 60, volumes={"/cache": CACHE_VOLUME})
-def colabsearch_fetch(sequences: list[str], use_env: bool = True) -> dict:
+def colabsearch_fetch(
+    sequences: list[str], use_env: bool = True, pair_msa: bool = True
+) -> dict:
     """Fetch unpaired + paired MSAs for protein sequences.
 
     Returns MsaResult dict:
@@ -298,7 +300,7 @@ def colabsearch_fetch(sequences: list[str], use_env: bool = True) -> dict:
             for seq in unique_seqs
         }
         paired_future = None
-        if len(sequences) > 1:
+        if pair_msa and len(sequences) > 1:
             paired_future = pool.submit(_fetch_paired, sequences, use_env, paired_base)
 
         for fut in as_completed(unpaired_futures):

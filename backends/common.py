@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from hashlib import sha256
 from io import StringIO
 from itertools import groupby
+from pathlib import Path
 from typing import Any
 
 from modal import App, Dict, Image, Volume
@@ -118,6 +120,8 @@ class FoldingApp:
 FOLDING_APPS: dict[str, FoldingApp] = {
     "opendde": FoldingApp("OpenDDE", "opendde", "OpenDDE v1", "normalized_fasta"),
     "mol1": FoldingApp("Mol-1", "mol1", "Mol-1 base", "normalized_fasta"),
+    "protenix2": FoldingApp("Protenix-v2", "protenix2", "Protenix-v2", "normalized_fasta"),
+    "platofold": FoldingApp("Platofold", "platofold", "Platofold multi-trunk fusion + Model Dropout", "normalized_fasta"),
     "alphafold2": FoldingApp("AlphaFold2", "alphafold2", "AlphaFold2/ColabFold", "af2_fasta"),
     "esmfold2": FoldingApp("ESMFold 2", "esmfold2", "ESMFold 2 (Biohub, single-sequence)", "esmfold2_fasta"),
 }
@@ -158,6 +162,154 @@ def extract_chain_sequences(fasta_str: str) -> list[str]:
         if all(aa.upper() in ALLOWED_AAS for aa in seq):
             chains.append(seq)
     return chains
+
+
+# =============================================================================
+# Paired MSA Formatting (Shared Across AF3-Family & ESMFold2 Backends)
+# =============================================================================
+
+_ESM_KEY_TOKEN_RE = re.compile(r"\s*key=-?\d+")
+
+
+def parse_paired_a3m_entries(
+    content: str, num_chains: int
+) -> dict[int, list[tuple[str, str]]]:
+    """Parse a ColabFold ``pair.a3m`` string into ``{chain_idx: [(header, seq), ...]}``."""
+    entries: dict[int, list[tuple[str, str]]] = {i: [] for i in range(num_chains)}
+    current_chain: int | None = None
+    current_header: str | None = None
+    seq_parts: list[str] = []
+
+    def _flush() -> None:
+        if current_chain is not None and current_header is not None and seq_parts:
+            entries[current_chain].append((current_header, "".join(seq_parts)))
+
+    for raw_line in content.replace("\x00", "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith(">"):
+            _flush()
+            seq_parts = []
+            header = line[1:].strip()
+            first_field = header.split("\t")[0].strip().split()[0]
+            try:
+                chain_num = int(first_field)
+                if 101 <= chain_num < 101 + num_chains:
+                    current_chain = chain_num - 101
+            except ValueError:
+                pass
+            current_header = header
+        else:
+            if current_chain is not None and current_header is not None:
+                seq_parts.append(line)
+    _flush()
+    return entries
+
+
+def _valid_paired_row(seq: str, expected_len: int) -> bool:
+    """Return True if ``seq`` matches ``expected_len`` aligned columns and is not all gaps."""
+    aligned = [ch for ch in seq if not ch.islower() and ch != "."]
+    if len(aligned) != expected_len:
+        return False
+    return any(ch != "-" for ch in aligned)
+
+
+def _shared_paired_rows(
+    pair_a3m_path: Path, chain_sequences: list[str]
+) -> dict[int, list[tuple[int, str]]]:
+    """Extract per-chain ``(row_idx, seq)`` pairs for rows shared by >= 2 chains."""
+    if len(chain_sequences) < 2 or not pair_a3m_path.is_file():
+        return {}
+    entries = parse_paired_a3m_entries(pair_a3m_path.read_text(), len(chain_sequences))
+    if not any(len(v) > 1 for v in entries.values()):
+        return {}
+
+    max_rows = max((len(v) for v in entries.values()), default=0)
+    per_chain: dict[int, list[tuple[int, str]]] = {
+        i: [] for i in range(len(chain_sequences))
+    }
+    for row_idx in range(1, max_rows):
+        participants: list[tuple[int, str]] = []
+        for c_idx, expected_seq in enumerate(chain_sequences):
+            chain_rows = entries.get(c_idx, [])
+            if row_idx < len(chain_rows):
+                cand_seq = chain_rows[row_idx][1]
+                if _valid_paired_row(cand_seq, len(expected_seq)):
+                    participants.append((c_idx, cand_seq))
+        if len(participants) >= 2:
+            for c_idx, cand_seq in participants:
+                per_chain[c_idx].append((row_idx, cand_seq))
+    return {c_idx: rows for c_idx, rows in per_chain.items() if rows}
+
+
+def write_paired_a3ms(
+    pair_a3m_path: Path, chain_sequences: list[str], out_dir: Path
+) -> dict[int, Path]:
+    """Write per-chain ``pairedMsaPath`` A3Ms for Protenix-v2, Mol-1, and OpenDDE.
+
+    Row ``k`` uses header ``>UniRef100_PAIR_P{k}`` so upstream ``MSAPairingEngine``
+    (which extracts species IDs with ``^UniRef100_[^_]+_([^_/]+)``) aligns row ``k``
+    across all participating chains.
+    """
+    shared = _shared_paired_rows(pair_a3m_path, chain_sequences)
+    if not shared:
+        return {}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths: dict[int, Path] = {}
+    for c_idx, rows in shared.items():
+        lines = [f">query_{c_idx}", chain_sequences[c_idx]]
+        for row_idx, seq in rows:
+            lines.append(f">UniRef100_PAIR_P{row_idx}")
+            lines.append(seq)
+        dest = out_dir / f"chain_{c_idx}_paired.a3m"
+        dest.write_text("\n".join(lines) + "\n")
+        paths[c_idx] = dest
+    return paths
+
+
+def write_esmfold2_paired_a3ms(
+    pair_a3m_path: Path | None,
+    unpaired_paths: list[Path | None],
+    chain_sequences: list[str],
+    out_dir: Path,
+) -> dict[int, Path]:
+    """Write per-chain A3Ms combining paired (``key={k}``) and unpaired rows for ESMFold2."""
+    shared = (
+        _shared_paired_rows(pair_a3m_path, chain_sequences)
+        if pair_a3m_path is not None
+        else {}
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths: dict[int, Path] = {}
+    for c_idx, query_seq in enumerate(chain_sequences):
+        paired_rows = shared.get(c_idx, [])
+        unpaired_path = unpaired_paths[c_idx] if c_idx < len(unpaired_paths) else None
+        if not paired_rows and (unpaired_path is None or not unpaired_path.is_file()):
+            continue
+        lines = [f">query_{c_idx}", query_seq]
+        for row_idx, seq in paired_rows:
+            lines.append(f">pair_{row_idx} key={row_idx}")
+            lines.append(seq)
+        if unpaired_path is not None and unpaired_path.is_file():
+            raw_lines = unpaired_path.read_text().replace("\x00", "").splitlines()
+            seen_headers = 0
+            for raw in raw_lines:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith(">"):
+                    seen_headers += 1
+                    if seen_headers == 1:
+                        continue
+                    cleaned_hdr = _ESM_KEY_TOKEN_RE.sub("", line).strip()
+                    lines.append(cleaned_hdr or ">unpaired")
+                elif seen_headers >= 2:
+                    lines.append(line)
+        dest = out_dir / f"esmfold2_chain_{c_idx}.a3m"
+        dest.write_text("\n".join(lines) + "\n")
+        paths[c_idx] = dest
+    return paths
 
 
 # =============================================================================
@@ -227,6 +379,8 @@ def alphafold_cache_key(params: dict[str, Any]) -> str:
         "use_msa": params.get("use_msa", True),
         "colabfold_rev": COLABFOLD_GIT_REF,
     }
+    if params.get("use_msa", True) and not params.get("pair_msa", True):
+        cache_params["pair_msa"] = False
     if params.get("download_confidence_data", True):
         cache_params["download_confidence_data"] = True
     return sha256(json.dumps(cache_params, sort_keys=True).encode()).hexdigest()[:16]
@@ -260,6 +414,8 @@ def esmfold2_cache_key(params: dict[str, Any]) -> str:
         # Old cached entries had only plddt fields and would mask the new metrics.
         "scores_v": "v2",
     }
+    if params.get("use_msa", True) and params.get("pair_msa", True):
+        cache_params["pair_msa"] = True
     if params.get("download_confidence_data", True):
         cache_params["download_confidence_data"] = True
     return sha256(json.dumps(cache_params, sort_keys=True).encode()).hexdigest()[:16]
@@ -274,6 +430,8 @@ def native_confidence_cache_key(model: str, revision: str, params: dict) -> str:
               "num_cycles": params.get("num_cycles", 20 if model == "mol1" else 10),
               "use_msa": params.get("use_msa", True),
               "calculate_actifptm": bool(params.get("calculate_actifptm", True))}
+    if params.get("use_msa", True) and params.get("pair_msa", True):
+        values["pair_msa"] = True
     if params.get("download_confidence_data", True):
         values["download_confidence_data"] = True
     return sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
@@ -287,12 +445,72 @@ def mol1_cache_key(params: dict) -> str:
     return native_confidence_cache_key("mol1", "e6e64866ee89640a91cef7ee777a85f1d8be03bb", params)
 
 
+def protenix2_cache_key(params: dict) -> str:
+    from .protenix2 import PROTENIX2_MODEL_NAME, PROTENIX2_PACKAGE_VERSION
+
+    return native_confidence_cache_key(
+        "protenix2", f"{PROTENIX2_MODEL_NAME}@{PROTENIX2_PACKAGE_VERSION}", params
+    )
+
+
+def platofold_cache_key(params: dict[str, Any]) -> str:
+    """Generate cache key for Platofold predictions including recipe, maps, and donor pins."""
+    from .esmfold2 import ESMC_HF_REVISION, ESMFOLD2_HF_REVISION, ESMFOLD2_RUNTIME
+    from .mol1 import MOL1_CHECKPOINT_SHA256, MOL1_REVISION
+    from .platofold import PLATOFOLD_MAPS_REVISION, resolve_platofold_recipe_from_params
+    from .platofold_trunks import OPENDDE2_CHECKPOINT_SHA256, OPENDDE2_REVISION
+    from .protenix2 import PROTENIX2_MODEL_NAME, PROTENIX2_PACKAGE_VERSION
+
+    recipe = resolve_platofold_recipe_from_params(params)
+    donor_pins = {
+        "esmfold2": f"{ESMFOLD2_HF_REVISION}:{ESMC_HF_REVISION}:{ESMFOLD2_RUNTIME}",
+        "mol1": f"{MOL1_REVISION}:{MOL1_CHECKPOINT_SHA256[:12]}",
+        "opendde2": f"{OPENDDE2_REVISION}:{OPENDDE2_CHECKPOINT_SHA256[:12]}",
+        "protenix2": f"{PROTENIX2_MODEL_NAME}@{PROTENIX2_PACKAGE_VERSION}",
+    }
+    values: dict[str, Any] = {
+        "model": "platofold",
+        "version": CACHE_VERSION,
+        "scores_version": "protein-pairs-v1-ipsae-20260103",
+        "recipe": recipe.name,
+        "donors": list(recipe.donors),
+        "recipient": recipe.recipient,
+        "alignment_mode": recipe.alignment_mode,
+        "model_dropout": recipe.model_dropout,
+        "temperature": recipe.temperature,
+        "tau_sigma": recipe.tau_sigma,
+        "tau_global": recipe.tau_global,
+        "recycle_cleanup": recipe.recycle_cleanup,
+        "selection": recipe.selection,
+        "maps_revision": (
+            PLATOFOLD_MAPS_REVISION if recipe.alignment_mode == "saved" else "selfkey-v1"
+        ),
+        "donor_pins": {d: donor_pins[d] for d in recipe.donors},
+        "recipient_pin": donor_pins[recipe.recipient],
+        "input": params.get("input_str", ""),
+        "seed": int(params.get("seed", 42)),
+        "num_samples": recipe.num_samples,
+        "num_steps": recipe.num_steps,
+        "use_msa": bool(params.get("use_msa", True)),
+        "calculate_actifptm": bool(params.get("calculate_actifptm", True)),
+    }
+    if params.get("use_msa", True) and params.get("pair_msa", True):
+        values["pair_msa"] = True
+    if params.get("download_confidence_data", True):
+        values["download_confidence_data"] = True
+    return sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def get_cache_key(method: str, params: dict[str, Any]) -> str:
     """Get cache key for any method."""
     if method == "opendde":
         return opendde_cache_key(params)
     if method == "mol1":
         return mol1_cache_key(params)
+    if method == "protenix2":
+        return protenix2_cache_key(params)
+    if method == "platofold":
+        return platofold_cache_key(params)
     if method == "alphafold2":
         return alphafold_cache_key(params)
     elif method == "esmfold2":
@@ -303,7 +521,7 @@ def get_cache_key(method: str, params: dict[str, Any]) -> str:
 
 def get_cache_subdir(method: str) -> str:
     """Get cache subdirectory for a method."""
-    if method in {"opendde", "mol1"}:
+    if method in {"opendde", "mol1", "protenix2", "platofold"}:
         return method
     if method == "alphafold2":
         return "alphafold2"
