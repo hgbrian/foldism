@@ -89,7 +89,8 @@
                 <label title="Highest accuracy: training-free 3-model fusion + 7-subset Model Dropout into Protenix-v2"><input type="checkbox" name="method" value="platofold"> Platofold <span style="color:#888; font-size:11px;">(highest accuracy · 7-subset dropout)</span></label>
             </div>
             <div style="margin: 8px 0; font-size: 13px; color: #666;">
-                <label style="cursor:pointer;"><input type="checkbox" id="use-msa" checked style="margin-right: 4px;">Use MSA <span style="color:#999;">(recommended — fetches via ColabSearch and shares MSAs across selected models)</span></label>
+                <label style="cursor:pointer;"><input type="checkbox" id="use-msa" checked style="margin-right: 4px;" onchange="document.getElementById('pair-msa').disabled = !this.checked;">Use MSA <span style="color:#999;">(recommended — fetches via ColabSearch and shares MSAs across selected models)</span></label>
+                <label style="cursor:pointer; margin-left: 14px;" title="Pair homologs across chains by species for natural complexes. Uncheck for unpaired-only (e.g. de novo binders or antibodies)."><input type="checkbox" id="pair-msa" checked style="margin-right: 4px;">Pair MSAs <span style="color:#999;">(uncheck for unpaired-only, e.g. binders)</span></label>
                 <details style="margin-top: 4px; font-size: 12px;">
                     <summary style="cursor:pointer; color: #888;">What happens when MSA is off?</summary>
                     <ul style="margin: 6px 0 0 18px; padding: 0; color: #666;">
@@ -752,6 +753,7 @@
             // Estimate total time based on methods and protein size
             const seqLength = fasta.replace(/>[^\n]*\n/g, '').replace(/\s/g, '').length;
             const useMsa = document.getElementById('use-msa').checked;
+            const pairMsa = useMsa && document.getElementById('pair-msa').checked;
             const baseTimePerMethod = useMsa ? 180 : 60;  // seconds
             const sizeMultiplier = Math.max(1, seqLength / 200);
             const estimatedTotal = baseTimePerMethod * sizeMultiplier;  // Methods run in parallel
@@ -843,6 +845,7 @@
             formData.append('fasta', fasta);
             methods.forEach(m => formData.append('method', m));
             formData.append('use_msa', useMsa ? 'true' : 'false');
+            formData.append('pair_msa', pairMsa ? 'true' : 'false');
             formData.append('calculate_actifptm', 'true');
             formData.append('download_confidence_data', 'true');
             const refPdbId = document.getElementById('reference-pdb-id').value.trim();

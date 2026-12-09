@@ -318,6 +318,7 @@ def esmfold2_trunk(
     input_name: str = "input",
     seed: int = 42,
     use_msa: bool = True,
+    pair_msa: bool = True,
     msa_result: dict[str, Any] | None = None,
     job_id: str | None = None,
 ) -> bytes:
@@ -344,7 +345,7 @@ def esmfold2_trunk(
     model = _load_pinned_esmfold2()
     model.set_chunk_size(64 if (use_msa or total_len > 256) else None)
     spi = _fasta_to_esmfold2_input(
-        input_str, msa_result=msa_result if use_msa else None
+        input_str, msa_result=msa_result if use_msa else None, pair_msa=pair_msa
     )
 
     captured: dict[str, Any] = {}
@@ -423,6 +424,7 @@ def protenix2_trunk(
     input_name: str = "input",
     seed: int = 42,
     use_msa: bool = True,
+    pair_msa: bool = True,
     msa_result: dict[str, Any] | None = None,
     job_id: str | None = None,
 ) -> bytes:
@@ -450,6 +452,7 @@ def protenix2_trunk(
                 input_name,
                 msa_result if use_msa else None,
                 root / "msas",
+                pair_msa=pair_msa,
             )
         )
         configs = build_protenix2_configs(
@@ -504,6 +507,7 @@ def mol1_trunk(
     input_name: str = "input",
     seed: int = 42,
     use_msa: bool = True,
+    pair_msa: bool = True,
     msa_result: dict[str, Any] | None = None,
     job_id: str | None = None,
 ) -> bytes:
@@ -535,6 +539,7 @@ def mol1_trunk(
                 seed,
                 msa_result if use_msa else None,
                 root / "msas",
+                pair_msa=pair_msa,
             )
         )
         configs = build_mol1_configs(
@@ -589,6 +594,7 @@ def opendde2_trunk(
     input_name: str = "input",
     seed: int = 42,
     use_msa: bool = True,
+    pair_msa: bool = True,
     msa_result: dict[str, Any] | None = None,
     job_id: str | None = None,
 ) -> bytes:
@@ -621,6 +627,7 @@ def opendde2_trunk(
             seed,
             msa_result if use_msa else None,
             root / "msas",
+            pair_msa=pair_msa,
         )
         input_path.write_text(input_json)
         job = json.loads(input_json)[0]

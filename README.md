@@ -43,6 +43,10 @@ uvx modal run foldism.py --input-faa input.faa --no-use-msa  # faster but lower 
 ## MSA pipeline
 - All backends share a single ColabSearch/MMseqs2 MSA fetch (Sokrypton's API),
   cached on a Modal Volume by sequence-set hash.
+- For multi-chain complexes, paired + unpaired MSAs are enabled by default across
+  all backends (`alphafold2`, `esmfold2`, `opendde`, `mol1`, `protenix2`, `platofold`).
+  Pass `--no-pair-msa` (or uncheck **Pair MSAs** in the web UI) for unpaired-only MSAs
+  (e.g. *de novo* binders or antibody-antigen inputs).
 - ESMFold 2 can run with MSA (PLM + MSA, more accurate) or without (`--no-use-msa`,
   PLM-only, faster).
 

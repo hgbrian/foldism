@@ -754,3 +754,109 @@ def test_real_verified_ridge_maps_if_present_locally():
                 DISTOGRAM_HEAD_SPECS[model_key]["n_bins"],
                 DISTOGRAM_HEAD_SPECS[model_key]["c_z"],
             )
+
+
+def test_paired_msa_formatting_and_cache_keys(tmp_path: Path):
+    import re
+
+    from backends.common import (
+        get_cache_key,
+        parse_paired_a3m_entries,
+        write_esmfold2_paired_a3ms,
+        write_paired_a3ms,
+    )
+    from backends.opendde import _fasta_to_opendde_json
+    from backends.protenix2 import _fasta_to_protenix2_json
+
+    seqs = ["ACDE", "FGHIK", "KLM"]
+    # 3-chain pair.a3m: row 1 pairs all 3 chains; row 2 pairs chains 0 & 2 (chain 1 all gaps);
+    # row 3 has only chain 0 non-gap (should be dropped as unpaired).
+    pair_a3m = (
+        "#4,5,3\t1,1,1\n"
+        ">101\nACDE\n"
+        ">UniRef100_A1\t10\nACDaE\n"
+        ">UniRef100_A2\t10\nACDD\n"
+        ">UniRef100_A3\t10\nACDF\n"
+        "\x00>102\nFGHIK\n"
+        ">UniRef100_B1\t10\nFGHIL\n"
+        ">102\n-----\n"
+        ">102\n-----\n"
+        "\x00>103\nKLM\n"
+        ">UniRef100_C1\t10\nKLN\n"
+        ">UniRef100_C2\t10\nKLP\n"
+        ">103\n---\n"
+    )
+    entries = parse_paired_a3m_entries(pair_a3m, 3)
+    assert [len(entries[i]) for i in range(3)] == [4, 4, 4]
+
+    pair_path = tmp_path / "pair.a3m"
+    pair_path.write_text(pair_a3m)
+    out_uniref = tmp_path / "uniref_paired"
+    paired_paths = write_paired_a3ms(pair_path, seqs, out_uniref)
+    assert set(paired_paths.keys()) == {0, 1, 2}
+
+    uniref_re = re.compile(r"^UniRef100_[^_]+_([^_/]+)")
+    c0_lines = paired_paths[0].read_text().splitlines()
+    c1_lines = paired_paths[1].read_text().splitlines()
+    c2_lines = paired_paths[2].read_text().splitlines()
+    assert c0_lines == [
+        ">query_0",
+        "ACDE",
+        ">UniRef100_PAIR_P1",
+        "ACDaE",
+        ">UniRef100_PAIR_P2",
+        "ACDD",
+    ]
+    assert c1_lines == [">query_1", "FGHIK", ">UniRef100_PAIR_P1", "FGHIL"]
+    assert c2_lines == [
+        ">query_2",
+        "KLM",
+        ">UniRef100_PAIR_P1",
+        "KLN",
+        ">UniRef100_PAIR_P2",
+        "KLP",
+    ]
+    for hdr in (c0_lines[2], c0_lines[4], c1_lines[2], c2_lines[2], c2_lines[4]):
+        m = uniref_re.match(hdr[1:])
+        assert m is not None and m.group(1).startswith("P")
+
+    # ESMFold2 combined paired (key=N) + unpaired (key stripped) A3M
+    u_paths = []
+    for i, s in enumerate(seqs):
+        p = tmp_path / f"u_{i}" / "merged.a3m"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f">101\n{s}\n>hit_{i} key=999\n{s}\n")
+        u_paths.append(p)
+    esm_paths = write_esmfold2_paired_a3ms(
+        pair_path, u_paths, seqs, tmp_path / "esm_paired"
+    )
+    assert set(esm_paths.keys()) == {0, 1, 2}
+    esm_c0 = esm_paths[0].read_text().splitlines()
+    assert esm_c0[2] == ">pair_1 key=1"
+    assert esm_c0[4] == ">pair_2 key=2"
+    assert "key=" not in esm_c0[6]
+
+    # JSON builders emit pairedMsaPath iff pair_msa=True
+    fasta = ">A\nACDE\n>B\nFGHIK\n>C\nKLM\n"
+    msa_result = {
+        "unpaired": {s: str(u_paths[i].parent) for i, s in enumerate(seqs)},
+        "paired_dir": str(tmp_path),
+    }
+    for builder in (
+        lambda pm, d: _fasta_to_opendde_json(fasta, "job", 42, msa_result, d, pair_msa=pm),
+        lambda pm, d: _fasta_to_protenix2_json(fasta, "job", msa_result, d, pair_msa=pm),
+    ):
+        job_paired = json.loads(builder(True, tmp_path / "m_on"))[0]
+        assert all("pairedMsaPath" in s["proteinChain"] for s in job_paired["sequences"])
+        job_unpaired = json.loads(builder(False, tmp_path / "m_off"))[0]
+        assert all("pairedMsaPath" not in s["proteinChain"] for s in job_unpaired["sequences"])
+
+    # Cache keys separate pair_msa=True vs pair_msa=False for every MSA backend
+    for method in ("alphafold2", "esmfold2", "opendde", "mol1", "protenix2", "platofold"):
+        k_on = get_cache_key(
+            method, {"input_str": fasta, "use_msa": True, "pair_msa": True}
+        )
+        k_off = get_cache_key(
+            method, {"input_str": fasta, "use_msa": True, "pair_msa": False}
+        )
+        assert k_on != k_off, f"{method} cache key did not separate pair_msa"

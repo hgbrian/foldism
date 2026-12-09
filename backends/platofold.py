@@ -290,6 +290,7 @@ def _run_recipient_decode(
     input_name = params.get("input_name", "input")
     seed = int(params.get("seed", 42))
     use_msa = bool(params.get("use_msa", True))
+    pair_msa = bool(params.get("pair_msa", True))
     msa_result = params.get("msa_result") if use_msa else None
     active = bool(
         params.get("calculate_actifptm", True)
@@ -316,6 +317,7 @@ def _run_recipient_decode(
             input_name=input_name,
             seed=seed,
             use_msa=use_msa,
+            pair_msa=pair_msa,
             msa_result=msa_result,
             job_id=job_id,
         )
@@ -343,7 +345,12 @@ def _run_recipient_decode(
 
             input_path.write_text(
                 _fasta_to_opendde_json(
-                    input_str, input_name, seed, msa_result, root / "msas"
+                    input_str,
+                    input_name,
+                    seed,
+                    msa_result,
+                    root / "msas",
+                    pair_msa=pair_msa,
                 )
             )
             configs = build_mol1_configs(
@@ -362,7 +369,11 @@ def _run_recipient_decode(
 
             input_path.write_text(
                 _fasta_to_protenix2_json(
-                    input_str, input_name, msa_result, root / "msas"
+                    input_str,
+                    input_name,
+                    msa_result,
+                    root / "msas",
+                    pair_msa=pair_msa,
                 )
             )
             configs = build_protenix2_configs(

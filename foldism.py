@@ -342,19 +342,21 @@ def _extract_protein_sequences(fasta_str: str) -> list[str]:
     return extract_chain_sequences(fasta_str)
 
 
-def _fetch_msas(protein_seqs: list[str]) -> dict:
-    """Pre-fetch unpaired + paired MSAs via ColabSearch. Returns MsaResult dict."""
+def _fetch_msas(protein_seqs: list[str], pair_msa: bool = True) -> dict:
+    """Pre-fetch unpaired (and optionally paired) MSAs via ColabSearch. Returns MsaResult dict."""
     if not protein_seqs:
         return {}
     n_unique = len(set(protein_seqs))
-    print(f"Fetching MSAs for {len(protein_seqs)} chain(s), {n_unique} unique...")
-    return colabsearch_fetch.remote(protein_seqs)
+    mode_note = "paired+unpaired" if (pair_msa and len(protein_seqs) > 1) else "unpaired"
+    print(f"Fetching MSAs ({mode_note}) for {len(protein_seqs)} chain(s), {n_unique} unique...")
+    return colabsearch_fetch.remote(protein_seqs, pair_msa=pair_msa)
 
 
 def _build_method_params(
     method: str, converted_input: str, use_msa: bool, input_name: str | None = None,
     msa_result: dict | None = None, original_fasta: str | None = None,
     calculate_actifptm: bool = True, download_confidence_data: bool = True,
+    pair_msa: bool = True,
 ) -> dict[str, Any]:
     """Build params dict for a method (centralized to avoid duplication)."""
     # Extract hash from converted input for naming
@@ -369,6 +371,7 @@ def _build_method_params(
             "input_str": converted_input,
             "input_name": input_name,
             "use_msa": use_msa,
+            "pair_msa": pair_msa,
         }
         if msa_result and use_msa:
             params["msa_result"] = msa_result
@@ -380,6 +383,7 @@ def _build_method_params(
             "input_str": converted_input,
             "input_name": f"{input_name}.fasta",
             "use_msa": use_msa,
+            "pair_msa": pair_msa,
         }
         if msa_result and use_msa:
             params["msa_result"] = msa_result
@@ -396,6 +400,7 @@ def _build_method_params(
             "input_str": converted_input,
             "input_name": input_name,
             "use_msa": use_msa,
+            "pair_msa": pair_msa,
         }
         if msa_result and use_msa:
             params["msa_result"] = msa_result
@@ -412,13 +417,24 @@ def run_algorithm(
     msa_result: dict | None = None,
     overwrite: bool = False,
     calculate_actifptm: bool = True, download_confidence_data: bool = True,
+    pair_msa: bool = True,
 ) -> tuple[dict[str, bytes], list[tuple]]:
     """Run a folding algorithm and return (best_files, all_outputs).
 
     Runs on Modal with web_image so numpy/pyyaml are available.
     """
     converted = convert_for_app(fasta_str, algo)
-    params = _build_method_params(algo, converted, use_msa, run_name, msa_result=msa_result, original_fasta=fasta_str, calculate_actifptm=calculate_actifptm, download_confidence_data=download_confidence_data)
+    params = _build_method_params(
+        algo,
+        converted,
+        use_msa,
+        run_name,
+        msa_result=msa_result,
+        original_fasta=fasta_str,
+        calculate_actifptm=calculate_actifptm,
+        download_confidence_data=download_confidence_data,
+        pair_msa=pair_msa,
+    )
 
     if algo in {"opendde", "mol1", "protenix2", "platofold"}:
         outputs = {
@@ -467,6 +483,7 @@ def main(
     out_dir: str = "./out",
     keep_all: bool = True,
     use_msa: bool = True,
+    pair_msa: bool = True,
     calculate_actifptm: bool = True, download_confidence_data: bool = True,
     overwrite: bool = False,
     pattern: str = "*.faa",
@@ -485,7 +502,18 @@ def main(
     algos_to_run = _resolve_algorithms(algorithms)
 
     if input_dir:
-        _run_batch(input_dir, algos_to_run, out_dir, pattern, use_msa, overwrite, keep_all, calculate_actifptm, download_confidence_data)
+        _run_batch(
+            input_dir,
+            algos_to_run,
+            out_dir,
+            pattern,
+            use_msa,
+            overwrite,
+            keep_all,
+            calculate_actifptm,
+            download_confidence_data,
+            pair_msa=pair_msa,
+        )
         return
 
     with open(input_faa) as f:
@@ -510,7 +538,7 @@ def main(
     if use_msa and msa_backends:
         protein_seqs = _extract_protein_sequences(input_str)
         if protein_seqs:
-            msa_result = _fetch_msas(protein_seqs)
+            msa_result = _fetch_msas(protein_seqs, pair_msa=pair_msa)
 
     print(f"Running: {', '.join(algos_to_run)}")
     print(f"Output: {run_dir}")
@@ -518,7 +546,17 @@ def main(
     handles = []
     for algo in algos_to_run:
         print(f"  Spawning {FOLDING_APPS[algo].name}...")
-        handle = run_algorithm.spawn(algo, input_str, run_name, use_msa=use_msa, msa_result=msa_result, overwrite=overwrite, calculate_actifptm=calculate_actifptm, download_confidence_data=download_confidence_data)
+        handle = run_algorithm.spawn(
+            algo,
+            input_str,
+            run_name,
+            use_msa=use_msa,
+            msa_result=msa_result,
+            overwrite=overwrite,
+            calculate_actifptm=calculate_actifptm,
+            download_confidence_data=download_confidence_data,
+            pair_msa=pair_msa,
+        )
         handles.append((algo, handle))
 
     for algo, handle in handles:
@@ -550,6 +588,7 @@ def main(
 def _run_batch(
     input_dir: str, algos_to_run: list[str], out_dir: str, pattern: str,
     use_msa: bool, overwrite: bool, keep_all: bool, calculate_actifptm: bool = True, download_confidence_data: bool = True,
+    pair_msa: bool = True,
 ):
     """Run folding on a directory of FASTA files using .map() for parallelism."""
     import glob
@@ -583,7 +622,7 @@ def _run_batch(
         print(f"[msa] Pre-fetching MSAs per file ({len(todo)} files)...")
         for f in todo:
             seqs = _extract_protein_sequences(open(f).read())
-            file_msa[f] = _fetch_msas(seqs) if seqs else None
+            file_msa[f] = _fetch_msas(seqs, pair_msa=pair_msa) if seqs else None
 
     # Spawn all (algo, file) jobs in parallel; each gets its own per-file MSA.
     handles: list[tuple[str, str, Any]] = []  # (algo, file_path, handle)
@@ -595,6 +634,7 @@ def _run_batch(
                 run_algorithm.spawn(
                     algo, open(f).read(), Path(f).stem,
                     use_msa=use_msa, msa_result=file_msa[f], overwrite=overwrite, calculate_actifptm=calculate_actifptm, download_confidence_data=download_confidence_data,
+                    pair_msa=pair_msa,
                 ),
             ))
 
@@ -864,10 +904,24 @@ def _check_cache_inline(method: str, params: dict) -> list | None:
     ]
 
 
-def _check_cache(method: str, fasta_str: str, use_msa: bool, calculate_actifptm: bool = True, download_confidence_data: bool = True) -> list | None:
+def _check_cache(
+    method: str,
+    fasta_str: str,
+    use_msa: bool,
+    calculate_actifptm: bool = True,
+    download_confidence_data: bool = True,
+    pair_msa: bool = True,
+) -> list | None:
     """Check cache for method, converting input and building params."""
     converted = convert_for_app(fasta_str, method)
-    params = _build_method_params(method, converted, use_msa, calculate_actifptm=calculate_actifptm, download_confidence_data=download_confidence_data)
+    params = _build_method_params(
+        method,
+        converted,
+        use_msa,
+        calculate_actifptm=calculate_actifptm,
+        download_confidence_data=download_confidence_data,
+        pair_msa=pair_msa,
+    )
     return _check_cache_inline(method, params)
 
 
@@ -876,11 +930,21 @@ def fold_structure_web(
     fasta_str: str, method: str, use_msa: bool = True, job_id: str | None = None,
     msa_result: dict | None = None,
     calculate_actifptm: bool = True, download_confidence_data: bool = True,
+    pair_msa: bool = True,
 ) -> tuple[str, dict | None, str | None]:
     """Run a single folding method for web interface."""
     try:
         converted = convert_for_app(fasta_str, method)
-        params = _build_method_params(method, converted, use_msa, msa_result=msa_result, original_fasta=fasta_str, calculate_actifptm=calculate_actifptm, download_confidence_data=download_confidence_data)
+        params = _build_method_params(
+            method,
+            converted,
+            use_msa,
+            msa_result=msa_result,
+            original_fasta=fasta_str,
+            calculate_actifptm=calculate_actifptm,
+            download_confidence_data=download_confidence_data,
+            pair_msa=pair_msa,
+        )
 
         # Check cache first - avoids spawning GPU container if cached
         cached = _check_cache_inline(method, params)
@@ -985,6 +1049,7 @@ def run_folding_job(
     reference_pdb_id: str | None = None,
     reference_pdb_bytes: bytes | None = None,
     calculate_actifptm: bool = True, download_confidence_data: bool = True,
+    pair_msa: bool = True,
 ):
     """Background orchestrator for folding jobs (avoids 10-min SSE timeout)."""
     import time
@@ -1019,7 +1084,9 @@ def run_folding_job(
     cached_results = {}
     methods_to_run = []
     for method in methods:
-        cached = _check_cache_inline_for_job(method, fasta, use_msa, calculate_actifptm, download_confidence_data)
+        cached = _check_cache_inline_for_job(
+            method, fasta, use_msa, calculate_actifptm, download_confidence_data, pair_msa=pair_msa
+        )
         if cached is not None:
             cached_results[method] = [(Path(f), c) for f, c in cached]
             logs.append(
@@ -1037,7 +1104,7 @@ def run_folding_job(
             logs.append({"msg": f"Fetching MSAs for {len(protein_seqs)} sequences...", "cls": "info"})
             update_job(5, "Fetching MSAs...", logs)
             try:
-                msa_result = _fetch_msas(protein_seqs)
+                msa_result = _fetch_msas(protein_seqs, pair_msa=pair_msa)
             except Exception as e:
                 logs.append({"msg": f"MSA fetch failed: {e}", "cls": "error"})
                 update_job(100, "MSA fetch failed", logs, done=True)
@@ -1062,7 +1129,16 @@ def run_folding_job(
     # Spawn only methods that need computation
     handles = []
     for method in methods_to_run:
-        handle = fold_structure_web.spawn(fasta, method, use_msa, job_id, msa_result=msa_result, calculate_actifptm=calculate_actifptm, download_confidence_data=download_confidence_data)
+        handle = fold_structure_web.spawn(
+            fasta,
+            method,
+            use_msa,
+            job_id,
+            msa_result=msa_result,
+            calculate_actifptm=calculate_actifptm,
+            download_confidence_data=download_confidence_data,
+            pair_msa=pair_msa,
+        )
         handles.append((method, handle))
 
     all_results = {}
@@ -1408,10 +1484,10 @@ def run_folding_job(
 
 
 def _check_cache_inline_for_job(
-    method: str, fasta_str: str, use_msa: bool, calculate_actifptm: bool = True, download_confidence_data: bool = True
+    method: str, fasta_str: str, use_msa: bool, calculate_actifptm: bool = True, download_confidence_data: bool = True, pair_msa: bool = True
 ) -> list | None:
     """Check cache inline for job orchestrator."""
-    return _check_cache(method, fasta_str, use_msa, calculate_actifptm, download_confidence_data)
+    return _check_cache(method, fasta_str, use_msa, calculate_actifptm, download_confidence_data, pair_msa=pair_msa)
 
 
 @app.function(image=web_image, timeout=60 * 60, volumes={"/cache": CACHE_VOLUME})
@@ -1453,10 +1529,10 @@ def web():
         return data
 
     def check_cache_in_server(
-        method: str, fasta_str: str, use_msa: bool, calculate_actifptm: bool = True, download_confidence_data: bool = True
+        method: str, fasta_str: str, use_msa: bool, calculate_actifptm: bool = True, download_confidence_data: bool = True, pair_msa: bool = True
     ) -> list | None:
         """Check cache directly in the web server - no container spawn needed."""
-        return _check_cache(method, fasta_str, use_msa, calculate_actifptm, download_confidence_data)
+        return _check_cache(method, fasta_str, use_msa, calculate_actifptm, download_confidence_data, pair_msa=pair_msa)
 
     @flask_app.route("/", methods=["GET"])
     def home():
@@ -1490,6 +1566,7 @@ def web():
         fasta = request.form.get("fasta", "").strip()
         methods = request.form.getlist("method")
         use_msa = request.form.get("use_msa", "true").lower() == "true"
+        pair_msa = request.form.get("pair_msa", "true").lower() == "true"
         calculate_actifptm = True
         download_confidence_data = request.form.get("download_confidence_data", "true").lower() == "true"
         reference_pdb_id = (request.form.get("reference_pdb_id") or "").strip() or None
@@ -1514,6 +1591,7 @@ def web():
             reference_pdb_id=reference_pdb_id,
             reference_pdb_bytes=reference_pdb_bytes,
             calculate_actifptm=calculate_actifptm, download_confidence_data=download_confidence_data,
+            pair_msa=pair_msa,
         )
 
         return jsonify({"job_id": job_id})
@@ -1534,6 +1612,7 @@ def web():
         fasta = request.form.get("fasta", "").strip()
         methods = request.form.getlist("method")
         use_msa = request.form.get("use_msa", "true").lower() == "true"
+        pair_msa = request.form.get("pair_msa", "true").lower() == "true"
         calculate_actifptm = True
         download_confidence_data = request.form.get("download_confidence_data", "true").lower() == "true"
 
@@ -1563,7 +1642,9 @@ def web():
             cached_results = {}
             methods_to_run = []
             for method in methods:
-                cached = check_cache_in_server(method, fasta, use_msa, calculate_actifptm, download_confidence_data)
+                cached = check_cache_in_server(
+                    method, fasta, use_msa, calculate_actifptm, download_confidence_data, pair_msa=pair_msa
+                )
                 if cached is not None:
                     cached_results[method] = [(Path(f), c) for f, c in cached]
                     yield f"data: {json.dumps({'log': f'{FOLDING_APPS[method].name}: cached', 'log_class': 'success'})}\n\n"
@@ -1577,7 +1658,7 @@ def web():
                 protein_seqs = _extract_protein_sequences(fasta)
                 if protein_seqs:
                     yield f"data: {json.dumps({'log': f'Fetching MSAs for {len(protein_seqs)} sequences...', 'log_class': 'info'})}\n\n"
-                    msa_result = _fetch_msas(protein_seqs)
+                    msa_result = _fetch_msas(protein_seqs, pair_msa=pair_msa)
                     n_unpaired = len(msa_result.get("unpaired", {}))
                     has_paired = bool(msa_result.get("paired_dir"))
                     paired_str = ", paired" if has_paired else ""
@@ -1586,7 +1667,15 @@ def web():
             # Spawn only methods that need computation
             handles = []
             for method in methods_to_run:
-                handle = fold_structure_web.spawn(fasta, method, use_msa, msa_result=msa_result, calculate_actifptm=calculate_actifptm, download_confidence_data=download_confidence_data)
+                handle = fold_structure_web.spawn(
+                    fasta,
+                    method,
+                    use_msa,
+                    msa_result=msa_result,
+                    calculate_actifptm=calculate_actifptm,
+                    download_confidence_data=download_confidence_data,
+                    pair_msa=pair_msa,
+                )
                 handles.append((method, handle))
                 yield f"data: {json.dumps({'log': f'Running {FOLDING_APPS[method].name}', 'log_class': 'dim', 'method_key': method})}\n\n"
 

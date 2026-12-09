@@ -27,6 +27,7 @@ from .common import (
     append_logs,
     opendde_cache_key,
     write_log_line,
+    write_paired_a3ms,
 )
 from .opendde_worker import PersistentProcess, validate_outputs
 
@@ -158,6 +159,8 @@ def _fasta_to_opendde_json(
     seed: int,
     msa_result: dict | None,
     msa_dir: Path,
+    *,
+    pair_msa: bool = True,
 ) -> str:
     """Convert a protein-only FASTA to one OpenDDE inference job."""
     chain_ids = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -168,6 +171,18 @@ def _fasta_to_opendde_json(
         raise ValueError("OpenDDE accepts protein-only FASTA inputs")
 
     unpaired = (msa_result or {}).get("unpaired", {})
+    paired_paths: dict[int, Path] = {}
+    paired_dir = (msa_result or {}).get("paired_dir")
+    if (
+        msa_result is not None
+        and pair_msa
+        and paired_dir
+        and len(chain_sequences) > 1
+    ):
+        paired_paths = write_paired_a3ms(
+            Path(paired_dir) / "pair.a3m", chain_sequences, msa_dir
+        )
+
     for index, sequence in enumerate(chain_sequences):
         chain: dict[str, Any] = {
             "sequence": sequence,
@@ -182,6 +197,8 @@ def _fasta_to_opendde_json(
             destination = msa_dir / f"chain_{index}.a3m"
             _restore_query_sequence(source, destination, sequence)
             chain["unpairedMsaPath"] = str(destination)
+            if index in paired_paths:
+                chain["pairedMsaPath"] = str(paired_paths[index])
         sequences.append({"proteinChain": chain})
 
     if not sequences:
@@ -249,7 +266,13 @@ def opendde_predict(
             if path.is_file() and path.name != "_COMPLETE"
         ]
 
-    msg = f"[opendde] Cache MISS: {cache_key} (MSA: {'unpaired' if use_msa else 'disabled'})"
+    pair_msa = bool(params.get("pair_msa", True))
+    msa_label = (
+        ("paired+unpaired" if pair_msa and (msa_result or {}).get("paired_dir") else "unpaired")
+        if use_msa
+        else "disabled"
+    )
+    msg = f"[opendde] Cache MISS: {cache_key} (MSA: {msa_label})"
     print(msg)
     write_log_line(job_id, log_key, msg, "opendde")
 
@@ -264,6 +287,7 @@ def opendde_predict(
                 seed,
                 msa_result,
                 work_dir / "msas",
+                pair_msa=pair_msa,
             )
         )
 

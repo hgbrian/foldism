@@ -27,6 +27,7 @@ from .common import (
     fasta_iter,
     protenix2_cache_key,
     write_log_line,
+    write_paired_a3ms,
 )
 from .opendde import _restore_query_sequence
 
@@ -154,6 +155,8 @@ def _fasta_to_protenix2_json(
     name: str,
     msa_result: dict[str, Any] | None,
     msa_dir: Path,
+    *,
+    pair_msa: bool = True,
 ) -> str:
     """Convert a protein-only FASTA to a Protenix-v2 inference JSON job."""
     chain_sequences = extract_chain_sequences(fasta_str)
@@ -164,6 +167,18 @@ def _fasta_to_protenix2_json(
         raise ValueError("Protenix-v2 input contains no protein chains")
 
     unpaired = (msa_result or {}).get("unpaired", {})
+    paired_paths: dict[int, Path] = {}
+    paired_dir = (msa_result or {}).get("paired_dir")
+    if (
+        msa_result is not None
+        and pair_msa
+        and paired_dir
+        and len(chain_sequences) > 1
+    ):
+        paired_paths = write_paired_a3ms(
+            Path(paired_dir) / "pair.a3m", chain_sequences, msa_dir
+        )
+
     sequences: list[dict[str, Any]] = []
     for index, sequence in enumerate(chain_sequences):
         chain: dict[str, Any] = {"sequence": sequence, "count": 1}
@@ -175,6 +190,8 @@ def _fasta_to_protenix2_json(
             destination = msa_dir / f"chain_{index}.a3m"
             _restore_query_sequence(source, destination, sequence)
             chain["unpairedMsaPath"] = str(destination)
+            if index in paired_paths:
+                chain["pairedMsaPath"] = str(paired_paths[index])
         sequences.append({"proteinChain": chain})
     return json.dumps([{"name": name, "sequences": sequences}], indent=2)
 
@@ -271,14 +288,20 @@ def protenix2_predict(
         ]
 
     use_msa = bool(params.get("use_msa", True))
+    pair_msa = bool(params.get("pair_msa", True))
     msa_result = params.get("msa_result") if use_msa else None
     if use_msa and not msa_result:
         raise ValueError("Protenix-v2 requires shared MSAs when Use MSA is enabled")
 
+    msa_label = (
+        ("paired+unpaired" if pair_msa and (msa_result or {}).get("paired_dir") else "unpaired")
+        if use_msa
+        else "disabled"
+    )
     write_log_line(
         job_id,
         "protenix2_logs",
-        f"[protenix2] Cache MISS: {cache_key} (MSA: {'unpaired' if use_msa else 'disabled'})",
+        f"[protenix2] Cache MISS: {cache_key} (MSA: {msa_label})",
         "protenix2",
     )
 
@@ -291,6 +314,7 @@ def protenix2_predict(
                 params.get("input_name", "input"),
                 msa_result,
                 root / "msas",
+                pair_msa=pair_msa,
             )
         )
         command = [
