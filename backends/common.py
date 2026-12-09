@@ -388,13 +388,8 @@ def alphafold_cache_key(params: dict[str, Any]) -> str:
 
 def esmfold2_cache_key(params: dict[str, Any]) -> str:
     """Generate cache key for ESMFold2 predictions."""
-    from .esmfold2 import (
-        ESMC_HF_REPO,
-        ESMC_HF_REVISION,
-        ESMFOLD2_HF_REPO,
-        ESMFOLD2_HF_REVISION,
-        ESMFOLD2_RUNTIME,
-    )
+    from .esmfold2 import ESMFOLD2_MODEL, ESMFOLD2_RUNTIME
+
     input_hash = sha256(params.get("input_str", "").encode()).hexdigest()
     cache_params = {
         "version": CACHE_VERSION,
@@ -406,12 +401,8 @@ def esmfold2_cache_key(params: dict[str, Any]) -> str:
         "num_sampling_steps": params.get("num_sampling_steps", 50),
         "num_loops": params.get("num_loops", 3),
         "use_msa": params.get("use_msa", True),
-        "model": "esmfold2",
+        "model": ESMFOLD2_MODEL,
         "runtime": ESMFOLD2_RUNTIME,
-        "checkpoint": f"{ESMFOLD2_HF_REPO}@{ESMFOLD2_HF_REVISION}",
-        "encoder_checkpoint": f"{ESMC_HF_REPO}@{ESMC_HF_REVISION}",
-        # Bumped when scores.json schema grows (added ptm/iptm/chain_pair_iptm).
-        # Old cached entries had only plddt fields and would mask the new metrics.
         "scores_v": "v2",
     }
     if params.get("use_msa", True) and params.get("pair_msa", True):
@@ -438,11 +429,17 @@ def native_confidence_cache_key(model: str, revision: str, params: dict) -> str:
 
 
 def opendde_cache_key(params: dict) -> str:
-    return native_confidence_cache_key("opendde", "eddd563ce96571f784012edd8f045181c8f8627d", params)
+    from .opendde import OPENDDE_MODEL_NAME, OPENDDE_REVISION
+
+    return native_confidence_cache_key(
+        OPENDDE_MODEL_NAME, OPENDDE_REVISION, params
+    )
 
 
 def mol1_cache_key(params: dict) -> str:
-    return native_confidence_cache_key("mol1", "e6e64866ee89640a91cef7ee777a85f1d8be03bb", params)
+    from .mol1 import MOL1_REVISION
+
+    return native_confidence_cache_key("mol1", MOL1_REVISION, params)
 
 
 def protenix2_cache_key(params: dict) -> str:
@@ -454,18 +451,18 @@ def protenix2_cache_key(params: dict) -> str:
 
 
 def platofold_cache_key(params: dict[str, Any]) -> str:
-    """Generate cache key for Platofold predictions including recipe, maps, and donor pins."""
-    from .esmfold2 import ESMC_HF_REVISION, ESMFOLD2_HF_REVISION, ESMFOLD2_RUNTIME
-    from .mol1 import MOL1_CHECKPOINT_SHA256, MOL1_REVISION
+    """Generate cache key for Platofold predictions including recipe, runtime, and donor pins."""
+    from .esmfold2 import ESMFOLD2_MODEL, ESMFOLD2_RUNTIME
+    from .mol1 import MOL1_REVISION
     from .platofold import PLATOFOLD_MAPS_REVISION, resolve_platofold_recipe_from_params
-    from .platofold_trunks import OPENDDE2_CHECKPOINT_SHA256, OPENDDE2_REVISION
+    from .platofold_trunks import OPENDDE2_REVISION
     from .protenix2 import PROTENIX2_MODEL_NAME, PROTENIX2_PACKAGE_VERSION
 
     recipe = resolve_platofold_recipe_from_params(params)
     donor_pins = {
-        "esmfold2": f"{ESMFOLD2_HF_REVISION}:{ESMC_HF_REVISION}:{ESMFOLD2_RUNTIME}",
-        "mol1": f"{MOL1_REVISION}:{MOL1_CHECKPOINT_SHA256[:12]}",
-        "opendde2": f"{OPENDDE2_REVISION}:{OPENDDE2_CHECKPOINT_SHA256[:12]}",
+        "esmfold2": f"{ESMFOLD2_MODEL}@{ESMFOLD2_RUNTIME}",
+        "mol1": MOL1_REVISION,
+        "opendde2": OPENDDE2_REVISION,
         "protenix2": f"{PROTENIX2_MODEL_NAME}@{PROTENIX2_PACKAGE_VERSION}",
     }
     values: dict[str, Any] = {

@@ -32,27 +32,34 @@ PLATOFOLD_RECIPE=platofold_3m_single_ptx uvx modal run foldism.py --input-faa in
 uvx modal run foldism.py --input-faa input.faa --no-use-msa  # faster but lower quality
 ```
 
-## Which Model Should I Pick?
+## Native CUDA Runtime (`colabfold-cuda`)
 
-| Tier | Recommended Model | Why |
+All six backends run standalone C++/CUDA binaries from [`sokrypton/colabfold-cuda`](https://github.com/sokrypton/colabfold-cuda) (`cf-af3`, `cf-ef2`, `cf-af2`) inside **one lightweight CUDA-only Modal container** (zero PyTorch, zero JAX, zero XLA/Triton JIT compilation, `~7.5 GB` total quantized weights on `foldism-models`):
+
+- **`protenix2`, `mol1`, `opendde`, `platofold`:** run on Modal **`H100`** (`cf-af3` is `2.1–2.9×` faster on H100 than L40S, making H100 both faster and cheaper per fold: `0.7–5.1¢/fold`).
+- **`alphafold2`, `esmfold2`:** run on Modal **`L40S`** (`~2.5–4.0 s` per complex, `0.14–0.21¢/fold`).
+
+## Which model should I use?
+
+| Tier | Model | Why |
 |---|---|---|
-| **Quick** | **`esmfold2`** | Fastest (`~5–10 s`). Best for quick sanity checks and monomers. |
-| **Good & fast** | **`protenix2`** *(or **`mol1`**)* | `protenix2` gives strong all-atom folding in `~13 s` H100 (`~40 s` L40S). Pick `mol1` for the best single-model complex accuracy (`43.4%` on `2026+` PDBs, Apache 2.0). |
-| **Bells & whistles** | **`platofold`** (`platofold_3m_ptx`) | Highest accuracy (`57.8%` on `2026+` PDBs, `+14.5 pp` over `mol1`). Runs 3 trunks in parallel + 7-subset Model Dropout, no saved alignment maps needed. |
+| **Quick** | **`esmfold2`** *(or **`alphafold2`**)* | `~2.5 s` on L40S (`0.14¢`). Fastest preview for monomers and quick checks. |
+| **Good & fast** | **`protenix2`** *(or **`mol1`**)* | `protenix2` folds complexes in `~6 s` on H100 (`0.66¢`). Pick `mol1` (`~16 s`, `1.7¢`, Apache 2.0) for the strongest single-model complex accuracy (`43.4%` on `2026+` PDBs). |
+| **Bells & whistles** | **`platofold`** (`platofold_3m_ptx`) | Highest accuracy (`57.8%` on `2026+` PDBs, `+14.5 pp` over `mol1`). Runs all 3 CUDA trunks + on-the-fly alignment + 7-subset Model Dropout on one H100 in `~43 s` (`~5¢`). |
 
 ## MSA pipeline
 - All backends share a single ColabSearch/MMseqs2 MSA fetch (Sokrypton's API),
   cached on a Modal Volume by sequence-set hash.
 - For multi-chain complexes, paired + unpaired MSAs are enabled by default across
-  all backends (`alphafold2`, `esmfold2`, `opendde`, `mol1`, `protenix2`, `platofold`).
+  all AF3/AF2 backends (`alphafold2`, `opendde`, `mol1`, `protenix2`, `platofold`).
   Pass `--no-pair-msa` (or uncheck **Pair MSAs** in the web UI) for unpaired-only MSAs
   (e.g. *de novo* binders or antibody-antigen inputs).
-- ESMFold 2 can run with MSA (PLM + MSA, more accurate) or without (`--no-use-msa`,
-  PLM-only, faster).
+- ESMFold 2 (`cf-ef2`) can run with unpaired MSA (`use_msa=True`, PLM + MSA) or without
+  (`--no-use-msa`, PLM-only).
 
 ## Platofold (Training-Free Multi-Trunk Fusion + Model Dropout)
 
-Platofold runs three frozen Pairformer trunks (**Mol-1**, **Protenix-v2**, **OpenDDE-v2**) in parallel on Modal `L40S` GPUs, fits a training-free linear alignment directly on the current protein (`< 4 ms`, no saved alignment files), weights donors by physical distance spread (Å) and interface sharpness, and decodes all **7 non-empty model subsets** through one `Protenix-v2` decoder (`1` MSA-free cleanup recycle per cross/fused subset). All 7 poses are ranked by `50%` structural consensus + `50%` `Protenix-v2` confidence.
+Platofold runs three frozen Pairformer trunks (**Mol-1**, **Protenix-v2**, **OpenDDE-v2**) via native CUDA `cf-af3 --trunk-only` on a Modal `H100`, fits a training-free linear alignment directly on the current protein (no saved alignment files), weights donors by physical distance spread (Å) and interface sharpness, and decodes all **7 non-empty model subsets** through one warm `cf-af3 --serve` `Protenix-v2` decoder (`1` MSA-free cleanup recycle per subset). All 7 poses are ranked by `50%` structural consensus + `50%` `Protenix-v2` confidence.
 
 ### Recipes and Benchmark Results
 

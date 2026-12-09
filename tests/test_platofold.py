@@ -759,14 +759,13 @@ def test_real_verified_ridge_maps_if_present_locally():
 def test_paired_msa_formatting_and_cache_keys(tmp_path: Path):
     import re
 
+    from backends.colabfold_cuda import prepare_cuda_msas
     from backends.common import (
         get_cache_key,
         parse_paired_a3m_entries,
         write_esmfold2_paired_a3ms,
         write_paired_a3ms,
     )
-    from backends.opendde import _fasta_to_opendde_json
-    from backends.protenix2 import _fasta_to_protenix2_json
 
     seqs = ["ACDE", "FGHIK", "KLM"]
     # 3-chain pair.a3m: row 1 pairs all 3 chains; row 2 pairs chains 0 & 2 (chain 1 all gaps);
@@ -836,20 +835,49 @@ def test_paired_msa_formatting_and_cache_keys(tmp_path: Path):
     assert esm_c0[4] == ">pair_2 key=2"
     assert "key=" not in esm_c0[6]
 
-    # JSON builders emit pairedMsaPath iff pair_msa=True
+    # CUDA MSA builder emits row-aligned per-chain paired A3Ms iff pair_msa=True
     fasta = ">A\nACDE\n>B\nFGHIK\n>C\nKLM\n"
     msa_result = {
         "unpaired": {s: str(u_paths[i].parent) for i, s in enumerate(seqs)},
         "paired_dir": str(tmp_path),
     }
-    for builder in (
-        lambda pm, d: _fasta_to_opendde_json(fasta, "job", 42, msa_result, d, pair_msa=pm),
-        lambda pm, d: _fasta_to_protenix2_json(fasta, "job", msa_result, d, pair_msa=pm),
-    ):
-        job_paired = json.loads(builder(True, tmp_path / "m_on"))[0]
-        assert all("pairedMsaPath" in s["proteinChain"] for s in job_paired["sequences"])
-        job_unpaired = json.loads(builder(False, tmp_path / "m_off"))[0]
-        assert all("pairedMsaPath" not in s["proteinChain"] for s in job_unpaired["sequences"])
+    a3m_on, paired_on = prepare_cuda_msas(
+        seqs, msa_result, tmp_path / "cuda_on", pair_msa=True
+    )
+    assert a3m_on is not None and len(a3m_on.split(",")) == 3
+    assert paired_on is not None
+    paired_files = [Path(p) for p in paired_on.split(",")]
+    assert len(paired_files) == 3
+    # Every chain has identical row count (query + 2 shared rows; chain 1 row 2 is gap-filled)
+    assert paired_files[0].read_text().splitlines() == [
+        ">query_0",
+        "ACDE",
+        ">pair_1",
+        "ACDaE",
+        ">pair_2",
+        "ACDD",
+    ]
+    assert paired_files[1].read_text().splitlines() == [
+        ">query_1",
+        "FGHIK",
+        ">pair_1",
+        "FGHIL",
+        ">pair_2",
+        "-----",
+    ]
+    assert paired_files[2].read_text().splitlines() == [
+        ">query_2",
+        "KLM",
+        ">pair_1",
+        "KLN",
+        ">pair_2",
+        "KLP",
+    ]
+
+    a3m_off, paired_off = prepare_cuda_msas(
+        seqs, msa_result, tmp_path / "cuda_off", pair_msa=False
+    )
+    assert a3m_off is not None and paired_off is None
 
     # Cache keys separate pair_msa=True vs pair_msa=False for every MSA backend
     for method in ("alphafold2", "esmfold2", "opendde", "mol1", "protenix2", "platofold"):
@@ -860,3 +888,241 @@ def test_paired_msa_formatting_and_cache_keys(tmp_path: Path):
             method, {"input_str": fasta, "use_msa": True, "pair_msa": False}
         )
         assert k_on != k_off, f"{method} cache key did not separate pair_msa"
+
+
+def test_colabfold_cuda_output_adapters_and_actifptm(tmp_path: Path):
+    """Verify cf-af3, cf-ef2, and cf-af2 adapters produce valid Foldism schemas and actifpTM."""
+    from backends.colabfold_cuda import (
+        adapt_af2_outputs,
+        adapt_af3_sample,
+        adapt_ef2_sample,
+        pdb_to_mmcif_text,
+    )
+    from backends.confidence import cache_supports
+
+    pdb_text = (
+        "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 85.00           C\n"
+        "ATOM      2  CA  GLY A   2       3.800   0.000   0.000  1.00 88.00           C\n"
+        "ATOM      3  CA  VAL B   1       0.000   5.000   0.000  1.00 90.00           C\n"
+        "ATOM      4  CA  LEU B   2       3.800   5.000   0.000  1.00 92.00           C\n"
+        "END\n"
+    )
+    raw_pdb = tmp_path / "raw.pdb"
+    raw_pdb.write_text(pdb_text)
+    raw_cif = tmp_path / "raw.cif"
+    raw_cif.write_text(pdb_to_mmcif_text(raw_pdb))
+
+    pae = np.full((4, 4), 2.0, dtype=np.float32)
+    contacts = np.full((4, 4), 0.7, dtype=np.float32)
+    pae_logits = np.zeros((4, 4, 64), dtype=np.float32)
+    pae_logits[:, :, 2] = 6.0
+    pae_npy = tmp_path / "raw_pae_logits.npy"
+    np.save(pae_npy, pae_logits)
+    pae_f32 = tmp_path / "raw_pae_logits.f32"
+    pae_logits.tofile(pae_f32)
+
+    conf_json = tmp_path / "raw_confidences.json"
+    conf_json.write_text(
+        json.dumps(
+            {
+                "pae": pae.tolist(),
+                "contact_probs": contacts.tolist(),
+                "token_plddts": [85.0, 88.0, 90.0, 92.0],
+                "token_chain_ids": ["A", "A", "B", "B"],
+                "token_res_ids": [1, 2, 1, 2],
+            }
+        )
+    )
+    summ_json = tmp_path / "raw_summary_confidences.json"
+    summ_json.write_text(
+        json.dumps(
+            {
+                "ptm": 0.85,
+                "iptm": 0.80,
+                "chain_pair_iptm": [[0.85, 0.80], [0.80, 0.85]],
+                "mean_plddt": 88.75,
+                "ranking_score": 0.81,
+                "has_clash": False,
+                "fraction_disordered": 0.0,
+            }
+        )
+    )
+
+    # 1. AF3 adapter (Protenix-v2 / Mol-1 / OpenDDE / Platofold)
+    af3_out = tmp_path / "af3_out"
+    adapt_af3_sample(
+        src_cif=raw_cif,
+        src_conf_json=conf_json,
+        src_summary_json=summ_json,
+        src_pae_logits_npy=pae_npy,
+        out_dir=af3_out,
+        input_name="dimer",
+        sample_idx=0,
+        expected_sequences=["AG", "VL"],
+        calculate_actifptm=True,
+        download_confidence_data=True,
+    )
+    assert cache_supports(af3_out, True, True)
+    af3_sum = json.loads((af3_out / "dimer_summary_confidence_sample_0.json").read_text())
+    assert af3_sum["interface_confidence"]["status"]["actifptm"] == ["complete"]
+    assert 0.0 < af3_sum["interface_confidence"]["actifptm"][0] <= 1.0
+
+    # 2. EF2 adapter (ESMFold2)
+    ef2_out = tmp_path / "ef2_out"
+    adapt_ef2_sample(
+        src_pdb=raw_pdb,
+        src_conf_json=conf_json,
+        src_summary_json=summ_json,
+        src_pae_logits_npy=pae_npy,
+        out_dir=ef2_out,
+        input_name="dimer",
+        sample_idx=0,
+        expected_sequences=["AG", "VL"],
+        calculate_actifptm=True,
+        download_confidence_data=True,
+    )
+    assert cache_supports(ef2_out, True, True)
+    ef2_sc = json.loads((ef2_out / "dimer_sample_0_scores.json").read_text())
+    assert 0.0 < ef2_sc["plddt"] <= 1.0
+    assert ef2_sc["interface_confidence"]["status"]["actifptm"] == ["complete"]
+
+    # 3. AF2 adapter (AlphaFold2)
+    af2_out = tmp_path / "af2_out"
+    adapt_af2_outputs(
+        model_runs=[(1, raw_pdb)],
+        out_dir=af2_out,
+        jobname="dimer",
+        is_complex=True,
+        expected_sequences=["AG", "VL"],
+        calculate_actifptm=True,
+        download_confidence_data=True,
+    )
+    assert cache_supports(af2_out, True, True)
+
+
+def test_colabfold_cuda_monomer_ranking_and_ef2_plddt_scale(tmp_path: Path):
+    """Monomers must set iptm=None and ranking_score=ptm; EF2 must normalize 0-100 uniformly."""
+    from backends.colabfold_cuda import (
+        adapt_af3_sample,
+        adapt_ef2_sample,
+        pdb_to_mmcif_text,
+    )
+    from backends.confidence import cache_supports
+
+    pdb_text = (
+        "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.80           C\n"
+        "ATOM      2  CA  GLY A   2       3.800   0.000   0.000  1.00 92.00           C\n"
+        "END\n"
+    )
+    raw_pdb = tmp_path / "mono.pdb"
+    raw_pdb.write_text(pdb_text)
+    raw_cif = tmp_path / "mono.cif"
+    raw_cif.write_text(pdb_to_mmcif_text(raw_pdb))
+
+    pae = np.full((2, 2), 1.5, dtype=np.float32)
+    contacts = np.full((2, 2), 0.9, dtype=np.float32)
+    pae_logits = np.zeros((2, 2, 64), dtype=np.float32)
+    pae_logits[:, :, 2] = 5.0
+    pae_npy = tmp_path / "mono_pae_logits.npy"
+    np.save(pae_npy, pae_logits)
+
+    conf_json = tmp_path / "mono_confidences.json"
+    conf_json.write_text(
+        json.dumps(
+            {
+                "pae": pae.tolist(),
+                "contact_probs": contacts.tolist(),
+                "token_plddts": [0.8, 92.0],
+                "token_chain_ids": ["A", "A"],
+                "token_res_ids": [1, 2],
+            }
+        )
+    )
+    summ_json = tmp_path / "mono_summary_confidences.json"
+    summ_json.write_text(
+        json.dumps(
+            {
+                "ptm": 0.97,
+                "iptm": 0.0,
+                "chain_pair_iptm": [[0.97]],
+                "mean_plddt": 46.4,
+                "ranking_score": 0.19,
+                "has_clash": 0.0,
+                "fraction_disordered": 0.0,
+            }
+        )
+    )
+
+    af3_out = tmp_path / "af3_mono"
+    adapt_af3_sample(
+        src_cif=raw_cif,
+        src_conf_json=conf_json,
+        src_summary_json=summ_json,
+        src_pae_logits_npy=pae_npy,
+        out_dir=af3_out,
+        input_name="mono",
+        sample_idx=0,
+        expected_sequences=["AG"],
+        calculate_actifptm=True,
+        download_confidence_data=True,
+    )
+    assert cache_supports(af3_out, True, True)
+    af3_sum = json.loads((af3_out / "mono_summary_confidence_sample_0.json").read_text())
+    assert af3_sum["iptm"] is None
+    assert af3_sum["ranking_score"] == pytest.approx(0.97)
+    assert af3_sum["interface_confidence"]["pairs"] == []
+
+    # Clash penalty is preserved on monomers
+    clash_sum = tmp_path / "mono_clash_summary.json"
+    clash_sum.write_text(
+        json.dumps(
+            {
+                "ptm": 0.97,
+                "iptm": 0.0,
+                "mean_plddt": 90.0,
+                "ranking_score": -99.81,
+                "has_clash": 1.0,
+            }
+        )
+    )
+    af3_clash = tmp_path / "af3_clash"
+    adapt_af3_sample(
+        src_cif=raw_cif,
+        src_conf_json=conf_json,
+        src_summary_json=clash_sum,
+        src_pae_logits_npy=pae_npy,
+        out_dir=af3_clash,
+        input_name="mono",
+        sample_idx=0,
+        expected_sequences=["AG"],
+        calculate_actifptm=False,
+        download_confidence_data=False,
+    )
+    clash_out = json.loads(
+        (af3_clash / "mono_summary_confidence_sample_0.json").read_text()
+    )
+    assert clash_out["iptm"] is None
+    assert clash_out["ranking_score"] == pytest.approx(-99.03)
+
+    # EF2 must divide all tokens by 100 when sample is on 0-100 scale (even tokens <= 1.0)
+    ef2_out = tmp_path / "ef2_mono"
+    adapt_ef2_sample(
+        src_pdb=raw_pdb,
+        src_conf_json=conf_json,
+        src_summary_json=summ_json,
+        src_pae_logits_npy=pae_npy,
+        out_dir=ef2_out,
+        input_name="mono",
+        sample_idx=0,
+        expected_sequences=["AG"],
+        calculate_actifptm=True,
+        download_confidence_data=True,
+    )
+    ef2_sc = json.loads((ef2_out / "mono_sample_0_scores.json").read_text())
+    assert ef2_sc["plddt"] == pytest.approx(0.464)
+    assert ef2_sc["plddt_per_token"] == pytest.approx([0.008, 0.92])
+    with np.load(ef2_out / ef2_sc["confidence_arrays_file"]) as npz:
+        assert npz["pae_logits"].shape == (2, 2, 64)
+        assert npz["contact_probs"].shape == (2, 2)
+        assert npz["chain_ids"].shape == (2,)
+
