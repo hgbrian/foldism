@@ -30,6 +30,8 @@ from .common import (
     esmfold2_cache_key,
     write_log_line,
 )
+from .msa_transport import with_msa_fallback
+from .result_cache import cache_outputs, read_cached_outputs, reload_cache
 
 ESMFOLD2_MODEL = "ef2"
 ESMFOLD2_RUNTIME = COLABFOLD_CUDA_RUNTIME
@@ -44,6 +46,7 @@ ESMFOLD2_RUNTIME = COLABFOLD_CUDA_RUNTIME
     scaledown_window=60,
     volumes={"/models": MODEL_VOLUME, "/cache": CACHE_VOLUME},
 )
+@with_msa_fallback
 def esmfold2_predict(
     params: dict[str, Any], overwrite: bool = False, job_id: str | None = None
 ) -> list:
@@ -69,7 +72,7 @@ def esmfold2_predict(
 
     log_key = "esmfold2_logs"
     MODEL_VOLUME.reload()
-    CACHE_VOLUME.reload()
+    reload_cache(CACHE_VOLUME.reload)
 
     active = bool(
         params.get("calculate_actifptm", True)
@@ -79,20 +82,14 @@ def esmfold2_predict(
 
     cache_key = esmfold2_cache_key(params)
     cache_path = Path(f"/cache/esmfold2/{cache_key}")
-    cache_marker = cache_path / "_COMPLETE"
-    if (
-        not overwrite
-        and cache_marker.exists()
-        and cache_supports(cache_path, active, download_arrays)
-    ):
-        msg = f"[esmfold2] Cache HIT: {cache_key}"
-        print(msg, flush=True)
-        write_log_line(job_id, log_key, msg, "esmfold2")
-        return [
-            (f.relative_to(cache_path), f.read_bytes())
-            for f in sorted(cache_path.rglob("*"))
-            if f.is_file() and f.name != "_COMPLETE"
-        ]
+    validate = lambda d: cache_supports(d, active, download_arrays)  # noqa: E731
+    if not overwrite:
+        cached = read_cached_outputs(cache_path, validate=validate)
+        if cached is not None:
+            msg = f"[esmfold2] Cache HIT: {cache_key}"
+            print(msg, flush=True)
+            write_log_line(job_id, log_key, msg, "esmfold2")
+            return cached
 
     chain_sequences = validate_protein_only_fasta(input_str, "ESMFold2")
     before_raw = snapshot_raw_weight_dirs()
@@ -196,15 +193,14 @@ def esmfold2_predict(
                 )
             )
 
-        cache_path.mkdir(parents=True, exist_ok=True)
-        for rel_path, content in outputs:
-            dest = cache_path / rel_path
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(content)
-        if download_arrays and not cache_supports(cache_path, True, True):
+        if download_arrays and not cache_supports(out_dir, True, True):
             raise ValueError(
                 "Requested confidence arrays are missing from prediction outputs"
             )
-        cache_marker.touch()
-        CACHE_VOLUME.commit()
+        cache_outputs(
+            cache_path,
+            outputs,
+            validate=validate,
+            commit=CACHE_VOLUME.commit,
+        )
         return outputs

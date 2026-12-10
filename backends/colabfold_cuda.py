@@ -843,109 +843,108 @@ def run_af3_backend(
 
     from .common import CACHE_VOLUME
     from .confidence import cache_supports, downloadable
+    from .msa_transport import with_msa_fallback
+    from .result_cache import cache_outputs, read_cached_outputs, reload_cache
 
-    log_key = f"{method}_logs"
-    MODEL_VOLUME.reload()
-    CACHE_VOLUME.reload()
+    @with_msa_fallback
+    def _run_with_msa(params: dict[str, Any]) -> list[tuple[Path, bytes]]:
+        log_key = f"{method}_logs"
+        MODEL_VOLUME.reload()
+        reload_cache(CACHE_VOLUME.reload)
 
-    active = bool(
-        params.get("calculate_actifptm", True)
-        or params.get("download_confidence_data", True)
-    )
-    download_arrays = bool(params.get("download_confidence_data", True))
-    cache_path = Path(f"/cache/{method}") / cache_key
-    marker = cache_path / "_COMPLETE"
-    if (
-        not overwrite
-        and marker.exists()
-        and cache_supports(cache_path, active, download_arrays)
-    ):
-        msg = f"[{method}] Cache HIT: {cache_key}"
-        print(msg, flush=True)
-        write_log_line(job_id, log_key, msg, method)
-        return [
-            (path.relative_to(cache_path), path.read_bytes())
-            for path in sorted(cache_path.rglob("*"))
-            if path.is_file() and downloadable(path)
-        ]
-
-    use_msa = bool(params.get("use_msa", True))
-    pair_msa = bool(params.get("pair_msa", True))
-    msa_result = params.get("msa_result") if use_msa else None
-    if use_msa and not msa_result:
-        raise ValueError(f"{method} requires shared MSAs when Use MSA is enabled")
-
-    input_str = params["input_str"]
-    input_name = params.get("input_name", "input")
-    seed = int(params.get("seed", 42))
-    num_samples = int(params.get("num_samples", 1))
-    num_steps = int(params.get("num_steps", 200))
-    num_cycles = int(params.get("num_cycles", default_cycles))
-    recycles = max(0, num_cycles - 1)
-
-    chain_sequences = validate_protein_only_fasta(input_str, method)
-    before_raw = snapshot_raw_weight_dirs()
-    ensure_weights_present(cf_model)
-
-    with TemporaryDirectory() as directory:
-        root = Path(directory)
-        a3m_arg, paired_arg = prepare_cuda_msas(
-            chain_sequences, msa_result, root / "msas", pair_msa=pair_msa
+        active = bool(
+            params.get("calculate_actifptm", True)
+            or params.get("download_confidence_data", True)
         )
-        raw_cif = root / "raw" / f"{input_name}.cif"
-        raw_cif.parent.mkdir(parents=True, exist_ok=True)
-        cmd = [
-            f"{COLABFOLD_CUDA_ROOT}/cf-af3",
-            f"--model={cf_model}",
-            f"--sequence={':'.join(chain_sequences)}",
-            f"--recycles={recycles}",
-            f"--steps={num_steps}",
-            f"--samples={num_samples}",
-            f"--seed={seed}",
-            f"--weights-dir={COLABFOLD_CUDA_WEIGHTS_DIR}",
-            f"--out={raw_cif}",
-        ]
-        if a3m_arg:
-            cmd.append(f"--a3m={a3m_arg}")
-        if paired_arg:
-            cmd.append(f"--paired-a3m={paired_arg}")
-        if active or download_arrays:
-            cmd.append("--save-pae-logits")
+        download_arrays = bool(params.get("download_confidence_data", True))
+        cache_path = Path(f"/cache/{method}") / cache_key
+        validate = lambda d: cache_supports(d, active, download_arrays)  # noqa: E731
+        if not overwrite:
+            cached = read_cached_outputs(cache_path, validate=validate)
+            if cached is not None:
+                msg = f"[{method}] Cache HIT: {cache_key}"
+                print(msg, flush=True)
+                write_log_line(job_id, log_key, msg, method)
+                return [(rel, data) for rel, data in cached if downloadable(rel)]
 
-        write_log_line(
-            job_id,
-            log_key,
-            f"[{method}] Running cf-af3 --model={cf_model} "
-            f"({len(chain_sequences)} chains, {sum(len(s) for s in chain_sequences)} aa, "
-            f"passes={num_cycles}, steps={num_steps}, samples={num_samples}, "
-            f"msa={'paired+unpaired' if paired_arg else ('unpaired' if a3m_arg else 'none')})",
-            method,
-        )
-        dt, _out = run_binary(cmd, job_id=job_id, log_key=log_key, method_name=method)
-        write_log_line(job_id, log_key, f"[{method}] cf-af3 done in {dt:.2f}s", method)
-        commit_unpacked_weights_if_changed(before_raw)
+        use_msa = bool(params.get("use_msa", True))
+        pair_msa = bool(params.get("pair_msa", True))
+        msa_result = params.get("msa_result") if use_msa else None
+        if use_msa and not msa_result:
+            raise ValueError(f"{method} requires shared MSAs when Use MSA is enabled")
 
-        out_dir = root / "out"
-        outputs = adapt_af3_run_outputs(
-            raw_out_cif=raw_cif,
-            num_samples=num_samples,
-            out_dir=out_dir,
-            input_name=input_name,
-            expected_sequences=chain_sequences,
-            calculate_actifptm=active,
-            download_confidence_data=download_arrays,
-        )
+        input_str = params["input_str"]
+        input_name = params.get("input_name", "input")
+        seed = int(params.get("seed", 42))
+        num_samples = int(params.get("num_samples", 1))
+        num_steps = int(params.get("num_steps", 200))
+        num_cycles = int(params.get("num_cycles", default_cycles))
+        recycles = max(0, num_cycles - 1)
 
-        cache_path.mkdir(parents=True, exist_ok=True)
-        for relative, payload in outputs:
-            dest = cache_path / relative
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(payload)
-        if download_arrays and not cache_supports(cache_path, True, True):
-            raise ValueError(
-                "Requested confidence arrays are missing from prediction outputs"
+        chain_sequences = validate_protein_only_fasta(input_str, method)
+        before_raw = snapshot_raw_weight_dirs()
+        ensure_weights_present(cf_model)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            a3m_arg, paired_arg = prepare_cuda_msas(
+                chain_sequences, msa_result, root / "msas", pair_msa=pair_msa
             )
-        marker.touch()
-        CACHE_VOLUME.commit()
-        return outputs
+            raw_cif = root / "raw" / f"{input_name}.cif"
+            raw_cif.parent.mkdir(parents=True, exist_ok=True)
+            cmd = [
+                f"{COLABFOLD_CUDA_ROOT}/cf-af3",
+                f"--model={cf_model}",
+                f"--sequence={':'.join(chain_sequences)}",
+                f"--recycles={recycles}",
+                f"--steps={num_steps}",
+                f"--samples={num_samples}",
+                f"--seed={seed}",
+                f"--weights-dir={COLABFOLD_CUDA_WEIGHTS_DIR}",
+                f"--out={raw_cif}",
+            ]
+            if a3m_arg:
+                cmd.append(f"--a3m={a3m_arg}")
+            if paired_arg:
+                cmd.append(f"--paired-a3m={paired_arg}")
+            if active or download_arrays:
+                cmd.append("--save-pae-logits")
+
+            write_log_line(
+                job_id,
+                log_key,
+                f"[{method}] Running cf-af3 --model={cf_model} "
+                f"({len(chain_sequences)} chains, {sum(len(s) for s in chain_sequences)} aa, "
+                f"passes={num_cycles}, steps={num_steps}, samples={num_samples}, "
+                f"msa={'paired+unpaired' if paired_arg else ('unpaired' if a3m_arg else 'none')})",
+                method,
+            )
+            dt, _out = run_binary(cmd, job_id=job_id, log_key=log_key, method_name=method)
+            write_log_line(job_id, log_key, f"[{method}] cf-af3 done in {dt:.2f}s", method)
+            commit_unpacked_weights_if_changed(before_raw)
+
+            out_dir = root / "out"
+            outputs = adapt_af3_run_outputs(
+                raw_out_cif=raw_cif,
+                num_samples=num_samples,
+                out_dir=out_dir,
+                input_name=input_name,
+                expected_sequences=chain_sequences,
+                calculate_actifptm=active,
+                download_confidence_data=download_arrays,
+            )
+
+            if download_arrays and not cache_supports(out_dir, True, True):
+                raise ValueError(
+                    "Requested confidence arrays are missing from prediction outputs"
+                )
+            cache_outputs(
+                cache_path,
+                outputs,
+                validate=validate,
+                commit=CACHE_VOLUME.commit,
+            )
+            return outputs
+
+    return _run_with_msa(params)
 

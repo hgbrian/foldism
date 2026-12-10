@@ -35,7 +35,9 @@ from backends import (
     opendde_predict,
     platofold_predict,
     protenix2_predict,
+    prune_foldism_cache,
 )
+from backends.result_cache import read_cached_outputs, reload_cache
 from backends.common import job_store, log_store_key
 
 # =============================================================================
@@ -883,25 +885,23 @@ def _check_cache_inline(method: str, params: dict) -> list | None:
     cache_key = get_cache_key(method, params)
     cache_subdir = get_cache_subdir(method)
     cache_path = Path(f"/cache/{cache_subdir}/{cache_key}")
-    cache_marker = cache_path / "_COMPLETE"
 
-    if not cache_marker.exists():
+    reload_cache(CACHE_VOLUME.reload)
+    validate = None
+    if method in {"esmfold2", "opendde", "mol1", "protenix2", "platofold", "alphafold2"}:
+        from backends.confidence import cache_supports
+
+        active = bool(params.get("calculate_actifptm", True))
+        download_arrays = bool(params.get("download_confidence_data", True))
+        validate = lambda d: cache_supports(d, active, download_arrays)  # noqa: E731
+
+    cached = read_cached_outputs(cache_path, validate=validate)
+    if cached is None:
         print(f"[cache-check] {method} MISS: {cache_key}")
         return None
 
-    if method in {"esmfold2", "opendde", "mol1", "protenix2", "platofold", "alphafold2"}:
-        from backends.confidence import cache_supports
-        if not cache_supports(cache_path, bool(params.get("calculate_actifptm", True)), bool(params.get("download_confidence_data", True))):
-            return None
-
     print(f"[cache-check] {method} HIT: {cache_key}")
-    CACHE_VOLUME.reload()
-
-    return [
-        (str(f.relative_to(cache_path)), f.read_bytes())
-        for f in cache_path.glob("**/*")
-        if f.is_file() and f.name != "_COMPLETE"
-    ]
+    return [(str(rel), data) for rel, data in cached]
 
 
 def _check_cache(

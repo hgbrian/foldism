@@ -8,6 +8,7 @@ than L40S); AlphaFold 2 and ESMFold 2 run on L40S.
 """
 
 from .alphafold2 import alphafold_predict
+from .cache_retention import prune_foldism_cache
 from .colabsearch import colabsearch_fetch
 from .common import (
     CACHE_VOLUME,
@@ -39,4 +40,5 @@ __all__ = [
     "opendde_predict",
     "platofold_predict",
     "protenix2_predict",
+    "prune_foldism_cache",
 ]

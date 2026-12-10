@@ -38,6 +38,8 @@ from .common import (
     platofold_cache_key,
     write_log_line,
 )
+from .msa_transport import with_msa_fallback
+from .result_cache import cache_outputs, read_cached_outputs, reload_cache
 from .platofold_trunks import CF_AF3_DONOR_MODELS, extract_donor_trunk_local
 
 PLATOFOLD_MAPS_REVISION = f"selfkey-{COLABFOLD_CUDA_RUNTIME}"
@@ -186,6 +188,7 @@ def _annotate_consensus_scores(
     scaledown_window=60,
     volumes={"/models": MODEL_VOLUME, "/cache": CACHE_VOLUME},
 )
+@with_msa_fallback
 def platofold_predict(
     params: dict[str, Any], overwrite: bool = False, job_id: str | None = None
 ) -> list:
@@ -200,7 +203,7 @@ def platofold_predict(
     t0 = time.monotonic()
     log_key = "platofold_logs"
     MODEL_VOLUME.reload()
-    CACHE_VOLUME.reload()
+    reload_cache(CACHE_VOLUME.reload)
 
     recipe = resolve_platofold_recipe_from_params(params)
     if recipe.recipient not in CF_AF3_DONOR_MODELS:
@@ -221,20 +224,14 @@ def platofold_predict(
 
     cache_key = platofold_cache_key(params)
     cache_path = Path("/cache/platofold") / cache_key
-    marker = cache_path / "_COMPLETE"
-    if (
-        not overwrite
-        and marker.exists()
-        and cache_supports(cache_path, active, download_arrays)
-    ):
-        msg = f"[platofold] Cache HIT: {cache_key} (recipe={recipe.name})"
-        print(msg, flush=True)
-        write_log_line(job_id, log_key, msg, "platofold")
-        return [
-            (path.relative_to(cache_path), path.read_bytes())
-            for path in sorted(cache_path.rglob("*"))
-            if path.is_file() and downloadable(path)
-        ]
+    validate = lambda d: cache_supports(d, active, download_arrays)  # noqa: E731
+    if not overwrite:
+        cached = read_cached_outputs(cache_path, validate=validate)
+        if cached is not None:
+            msg = f"[platofold] Cache HIT: {cache_key} (recipe={recipe.name})"
+            print(msg, flush=True)
+            write_log_line(job_id, log_key, msg, "platofold")
+            return [(rel, data) for rel, data in cached if downloadable(rel)]
 
     use_msa = bool(params.get("use_msa", True))
     pair_msa = bool(params.get("pair_msa", True))
@@ -466,15 +463,14 @@ def platofold_predict(
             for path in sorted(out_dir.rglob("*"))
             if path.is_file() and downloadable(path)
         ]
-        cache_path.mkdir(parents=True, exist_ok=True)
-        for relative, payload in outputs:
-            dest = cache_path / relative
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(payload)
-        if download_arrays and not cache_supports(cache_path, True, True):
+        if download_arrays and not cache_supports(out_dir, True, True):
             raise ValueError(
                 "Requested confidence arrays are missing from prediction outputs"
             )
-        marker.touch()
-        CACHE_VOLUME.commit()
+        cache_outputs(
+            cache_path,
+            outputs,
+            validate=validate,
+            commit=CACHE_VOLUME.commit,
+        )
         return outputs

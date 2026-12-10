@@ -544,20 +544,17 @@ def check_cache(method: str, params: dict[str, Any]) -> list | None:
     """
     from pathlib import Path
 
+    from .result_cache import read_cached_outputs, reload_cache
+
     cache_key = get_cache_key(method, params)
     cache_subdir = get_cache_subdir(method)
     cache_path = Path(f"/cache/{cache_subdir}/{cache_key}")
-    cache_marker = cache_path / "_COMPLETE"
 
-    if not cache_marker.exists():
+    reload_cache(CACHE_VOLUME.reload)
+    cached = read_cached_outputs(cache_path)
+    if cached is None:
         print(f"[cache-check] {method} MISS: {cache_key}")
         return None
 
     print(f"[cache-check] {method} HIT: {cache_key}")
-    CACHE_VOLUME.reload()
-
-    return [
-        (str(f.relative_to(cache_path)), f.read_bytes())
-        for f in cache_path.glob("**/*")
-        if f.is_file() and f.name != "_COMPLETE"
-    ]
+    return [(str(rel), data) for rel, data in cached]
