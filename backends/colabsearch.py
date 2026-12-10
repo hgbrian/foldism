@@ -158,10 +158,10 @@ def _strip_lowercase(a3m_content: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _fetch_unpaired(sequence: str, use_env: bool, cache_dir: Path) -> str:
+def _fetch_unpaired(sequence: str, use_env: bool, cache_dir: Path) -> tuple[str, dict[str, bytes]]:
     """Fetch unpaired MSA for one sequence. Saves raw + merged A3M files.
 
-    Returns path to cache directory on volume.
+    Returns (logical_cache_dir, inline_files_fallback_if_unwritable).
     """
     import tarfile
     from io import BytesIO
@@ -170,9 +170,12 @@ def _fetch_unpaired(sequence: str, use_env: bool, cache_dir: Path) -> str:
     cache_path = cache_dir / seq_hash
     marker = cache_path / "_COMPLETE"
 
-    if marker.exists():
-        print(f"[colabsearch] Unpaired cache HIT: {seq_hash} ({len(sequence)} aa)")
-        return str(cache_path)
+    try:
+        if marker.exists():
+            print(f"[colabsearch] Unpaired cache HIT: {seq_hash} ({len(sequence)} aa)")
+            return str(cache_path), {}
+    except OSError:
+        pass
 
     print(f"[colabsearch] Unpaired cache MISS: {seq_hash} ({len(sequence)} aa)")
 
@@ -184,8 +187,7 @@ def _fetch_unpaired(sequence: str, use_env: bool, cache_dir: Path) -> str:
     if use_env:
         a3m_files.append("bfd.mgnify30.metaeuk30.smag30.a3m")
 
-    cache_path.mkdir(parents=True, exist_ok=True)
-
+    raw_files: dict[str, bytes] = {}
     all_filtered: list[str] = []
     is_first_source = True
     with tarfile.open(fileobj=BytesIO(tar_bytes), mode="r:gz") as tar:
@@ -194,7 +196,7 @@ def _fetch_unpaired(sequence: str, use_env: bool, cache_dir: Path) -> str:
                 f = tar.extractfile(member)
                 if f:
                     content = f.read().decode()
-                    (cache_path / member.name).write_text(content)
+                    raw_files[member.name] = content.encode()
                     filtered = _extract_a3m_for_id(content, 101)
                     if is_first_source:
                         all_filtered.append(filtered)
@@ -207,19 +209,26 @@ def _fetch_unpaired(sequence: str, use_env: bool, cache_dir: Path) -> str:
         raise RuntimeError(f"Empty MSA result for sequence ({len(sequence)} aa)")
 
     merged = _strip_lowercase("".join(all_filtered))
-    (cache_path / "merged.a3m").write_text(merged)
+    raw_files["merged.a3m"] = merged.encode()
 
     n_seqs = sum(1 for line in merged.splitlines() if line.startswith(">"))
     print(f"[colabsearch] Cached unpaired {n_seqs} sequences for {seq_hash}")
 
-    marker.write_text(f"cached_at: {__import__('datetime').datetime.now().isoformat()}")
-    return str(cache_path)
+    try:
+        cache_path.mkdir(parents=True, exist_ok=True)
+        for fname, payload in raw_files.items():
+            (cache_path / fname).write_bytes(payload)
+        marker.write_text(f"cached_at: {__import__('datetime').datetime.now().isoformat()}")
+        return str(cache_path), {}
+    except OSError as err:
+        print(f"[colabsearch] Volume write failed for {seq_hash} ({type(err).__name__}); using inline fallback")
+        return str(cache_path), {str(cache_path / fname): payload for fname, payload in raw_files.items()}
 
 
-def _fetch_paired(sequences: list[str], use_env: bool, cache_dir: Path) -> str:
+def _fetch_paired(sequences: list[str], use_env: bool, cache_dir: Path) -> tuple[str, dict[str, bytes]]:
     """Fetch paired MSA for multiple sequences.
 
-    Returns path to cache directory on volume.
+    Returns (logical_cache_dir, inline_files_fallback_if_unwritable).
     """
     import tarfile
     from io import BytesIO
@@ -229,9 +238,12 @@ def _fetch_paired(sequences: list[str], use_env: bool, cache_dir: Path) -> str:
     cache_path = cache_dir / combined_hash
     marker = cache_path / "_COMPLETE"
 
-    if marker.exists():
-        print(f"[colabsearch] Paired cache HIT: {combined_hash}")
-        return str(cache_path)
+    try:
+        if marker.exists():
+            print(f"[colabsearch] Paired cache HIT: {combined_hash}")
+            return str(cache_path), {}
+    except OSError:
+        pass
 
     print(f"[colabsearch] Paired cache MISS: {combined_hash} ({len(sequences)} chains)")
 
@@ -242,8 +254,6 @@ def _fetch_paired(sequences: list[str], use_env: bool, cache_dir: Path) -> str:
 
     mode = "pairgreedy-env" if use_env else "pairgreedy"
     tar_bytes = _submit_and_download(query, mode)
-
-    cache_path.mkdir(parents=True, exist_ok=True)
 
     pair_content = None
     with tarfile.open(fileobj=BytesIO(tar_bytes), mode="r:gz") as tar:
@@ -257,10 +267,15 @@ def _fetch_paired(sequences: list[str], use_env: bool, cache_dir: Path) -> str:
     if not pair_content or not pair_content.strip():
         raise RuntimeError(f"pair.a3m not found or empty for {len(sequences)} chains")
 
-    (cache_path / "pair.a3m").write_text(pair_content)
-    marker.write_text(f"cached_at: {__import__('datetime').datetime.now().isoformat()}")
-    print(f"[colabsearch] Cached paired MSA for {combined_hash}")
-    return str(cache_path)
+    try:
+        cache_path.mkdir(parents=True, exist_ok=True)
+        (cache_path / "pair.a3m").write_text(pair_content)
+        marker.write_text(f"cached_at: {__import__('datetime').datetime.now().isoformat()}")
+        print(f"[colabsearch] Cached paired MSA for {combined_hash}")
+        return str(cache_path), {}
+    except OSError as err:
+        print(f"[colabsearch] Volume write failed for paired {combined_hash} ({type(err).__name__}); using inline fallback")
+        return str(cache_path), {str(cache_path / "pair.a3m"): pair_content.encode()}
 
 
 @app.function(image=colabsearch_image, timeout=30 * 60, volumes={"/cache": CACHE_VOLUME})
@@ -294,6 +309,7 @@ def colabsearch_fetch(
     # a paired-MSA fetch and ColabSearch produces N chain sections).
     unique_seqs = list(dict.fromkeys(sequences))
 
+    inline_files: dict[str, bytes] = {}
     with ThreadPoolExecutor(max_workers=len(unique_seqs) + 1) as pool:
         unpaired_futures = {
             pool.submit(_fetch_unpaired, seq, use_env, unpaired_base): seq
@@ -305,14 +321,29 @@ def colabsearch_fetch(
 
         for fut in as_completed(unpaired_futures):
             seq = unpaired_futures[fut]
-            unpaired[seq] = fut.result()
+            path_str, fb = fut.result()
+            unpaired[seq] = path_str
+            inline_files.update(fb)
 
         if paired_future:
-            paired_path = paired_future.result()
+            paired_path, fb = paired_future.result()
+            inline_files.update(fb)
 
-    CACHE_VOLUME.commit()
+    try:
+        CACHE_VOLUME.commit()
+    except Exception as err:  # noqa: BLE001 - Preserve fetched MSAs via inline fallback on commit failure.
+        print(f"[colabsearch] Volume commit failed ({type(err).__name__}); attaching inline MSAs")
+        for dir_path in [*unpaired.values(), *([paired_path] if paired_path else [])]:
+            p = Path(dir_path)
+            if p.is_dir():
+                for f in p.iterdir():
+                    if f.is_file() and f.name != "_COMPLETE":
+                        inline_files.setdefault(str(f), f.read_bytes())
 
-    return {
+    result: dict = {
         "unpaired": unpaired,
         "paired_dir": paired_path,
     }
+    if inline_files:
+        result["inline_files"] = inline_files
+    return result

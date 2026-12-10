@@ -31,6 +31,8 @@ from .common import (
     fasta_iter,
     write_log_line,
 )
+from .msa_transport import with_msa_fallback
+from .result_cache import cache_outputs, read_cached_outputs, reload_cache
 
 COLABFOLD_GIT_REF = COLABFOLD_CUDA_RUNTIME
 
@@ -64,6 +66,7 @@ def _extract_af2_chain_sequences(params: dict[str, Any]) -> list[str]:
     scaledown_window=60,
     volumes={"/models": MODEL_VOLUME, "/cache": CACHE_VOLUME},
 )
+@with_msa_fallback
 def alphafold_predict(
     params: dict[str, Any], overwrite: bool = False, job_id: str | None = None
 ) -> list:
@@ -74,7 +77,7 @@ def alphafold_predict(
 
     log_key = "alphafold2_logs"
     MODEL_VOLUME.reload()
-    CACHE_VOLUME.reload()
+    reload_cache(CACHE_VOLUME.reload)
 
     input_name = params.get("input_name", "input.fasta")
     jobname = Path(input_name).stem
@@ -98,20 +101,14 @@ def alphafold_predict(
 
     cache_key = alphafold_cache_key(params)
     cache_path = Path(f"/cache/alphafold2/{cache_key}")
-    cache_marker = cache_path / "_COMPLETE"
-    if (
-        not overwrite
-        and cache_marker.exists()
-        and cache_supports(cache_path, active, download_arrays)
-    ):
-        msg = f"[alphafold2] Cache HIT: {cache_key}"
-        print(msg, flush=True)
-        write_log_line(job_id, log_key, msg, "alphafold2")
-        return [
-            (f.relative_to(cache_path), f.read_bytes())
-            for f in sorted(cache_path.rglob("*"))
-            if f.is_file() and f.name != "_COMPLETE"
-        ]
+    validate = lambda d: cache_supports(d, active, download_arrays)  # noqa: E731
+    if not overwrite:
+        cached = read_cached_outputs(cache_path, validate=validate)
+        if cached is not None:
+            msg = f"[alphafold2] Cache HIT: {cache_key}"
+            print(msg, flush=True)
+            write_log_line(job_id, log_key, msg, "alphafold2")
+            return cached
 
     chain_sequences = _extract_af2_chain_sequences(params)
     is_complex = len(chain_sequences) > 1
@@ -181,15 +178,14 @@ def alphafold_predict(
             download_confidence_data=download_arrays,
         )
 
-        cache_path.mkdir(parents=True, exist_ok=True)
-        for rel_path, content in outputs:
-            dest = cache_path / rel_path
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(content)
-        if download_arrays and not cache_supports(cache_path, True, True):
+        if download_arrays and not cache_supports(out_dir, True, True):
             raise ValueError(
                 "Requested confidence arrays are missing from prediction outputs"
             )
-        cache_marker.touch()
-        CACHE_VOLUME.commit()
+        cache_outputs(
+            cache_path,
+            outputs,
+            validate=validate,
+            commit=CACHE_VOLUME.commit,
+        )
         return outputs
